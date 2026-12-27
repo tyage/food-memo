@@ -627,7 +627,7 @@ function renderViewShell() {
   els.btnGateSignout.hidden = state.authPhase === 'signed_out';
 
   if (state.authPhase === 'signed_out') {
-    els.gateTitle.textContent = 'みのりケア';
+    els.gateTitle.textContent = 'たべいろ';
     els.gateDescription.textContent =
       '利用にはGoogleアカウントでのログインと事前の利用許可が必要です。';
   } else if (state.authPhase === 'unapproved') {

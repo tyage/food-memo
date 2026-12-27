@@ -83,6 +83,19 @@ select {
   gap: 0.75rem;
 }
 
+.brand-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.brand-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  display: block;
+}
+
 .brand-title {
   margin: 0;
   font-size: 1.05rem;

@@ -167,7 +167,6 @@ const state = {
   logsByDate: {},
   activeMealType: initialUrl.activeMealType,
   activeScope: initialUrl.activeScope,
-  showAllNutrients: false,
   currentSession: createEmptySession(),
   adminRequests: [],
   adminAllowedUsers: [],
@@ -250,7 +249,6 @@ const els = {
   kpiCarbs: document.getElementById('kpi-carbs'),
   kpiCarbsSub: document.getElementById('kpi-carbs-sub'),
   nutrientRows: document.getElementById('nutrient-rows'),
-  btnToggleNutrients: document.getElementById('btn-toggle-nutrients'),
 
   // Goal Modal
   goalModal: document.getElementById('goal-modal'),
@@ -904,14 +902,16 @@ function getEffectiveDailyDishes() {
   const todayLog = getTodayLog();
   const combined = [];
   for (const slot of MEAL_SLOTS) {
+    if (slot.id === state.activeMealType && !state.currentSession.isSaved) {
+      if (state.currentSession.dishes.length > 0) {
+        combined.push(...state.currentSession.dishes);
+      }
+      continue;
+    }
     const entry = todayLog[slot.id];
     if (entry?.dishes) {
       combined.push(...entry.dishes);
     }
-  }
-  const activeAlreadyLogged = Boolean(todayLog[state.activeMealType]);
-  if (!activeAlreadyLogged && state.currentSession.dishes.length > 0) {
-    combined.push(...state.currentSession.dishes);
   }
   return combined;
 }
@@ -1083,6 +1083,7 @@ function renderDishesList() {
       btn.addEventListener('click', () => {
         dish.ratio = pc.val;
         state.currentSession.customAiAdvice = null;
+        state.currentSession.isSaved = false;
         renderAll();
       });
       portionGroup.appendChild(btn);
@@ -1098,6 +1099,7 @@ function renderDishesList() {
         (d) => d.instanceId !== dish.instanceId
       );
       state.currentSession.customAiAdvice = null;
+      state.currentSession.isSaved = false;
       renderAll();
     });
 
@@ -1164,6 +1166,7 @@ function renderAnalysisAndCharts() {
         if (added) {
           state.currentSession.dishes.push(added);
           state.currentSession.customAiAdvice = null;
+          state.currentSession.isSaved = false;
           renderAll();
           showToast(`「${added.name}」を追加しました`);
         }
@@ -1225,8 +1228,6 @@ function renderAnalysisAndCharts() {
     `;
     els.nutrientRows.appendChild(row);
   }
-
-  els.btnToggleNutrients.hidden = true;
 }
 
 function renderAll() {
@@ -1302,13 +1303,9 @@ function prepareImageFile(file) {
 async function handlePhotoUpload(file) {
   if (!file || !auth.currentUser || state.authPhase !== 'approved') return;
 
+  const prevSession = structuredClone(state.currentSession);
   try {
     const prepared = await prepareImageFile(file);
-    state.currentSession.imageUrl = prepared.dataUrl;
-    state.currentSession.thumbnailUrl = prepared.thumbnailUrl;
-    state.currentSession.hasPhoto = true;
-    state.currentSession.isSaved = false;
-    state.currentSession.isFallback = false;
     els.mealPhotoImg.src = prepared.dataUrl;
     els.scanOverlay.hidden = false;
 
@@ -1337,6 +1334,8 @@ async function handlePhotoUpload(file) {
     });
 
     if (res.status === 401 || res.status === 403) {
+      state.currentSession = prevSession;
+      renderAll();
       const errData = await res.json().catch(() => ({}));
       showToast(errData.error || '利用許可が必要です');
       return;
@@ -1344,6 +1343,10 @@ async function handlePhotoUpload(file) {
 
     const result = res.ok ? await res.json() : buildSmartDemoFallback(fallbackParams);
 
+    state.currentSession.imageUrl = prepared.dataUrl;
+    state.currentSession.thumbnailUrl = prepared.thumbnailUrl;
+    state.currentSession.hasPhoto = true;
+    state.currentSession.isSaved = false;
     state.currentSession.mealTitle = result.mealTitle || '食事の写真';
     state.currentSession.isFallback = result.mode !== 'ai';
     state.currentSession.dishes = result.dishes || [];
@@ -1364,6 +1367,8 @@ async function handlePhotoUpload(file) {
     }
   } catch (err) {
     console.error(err);
+    state.currentSession = prevSession;
+    renderAll();
     showToast('写真の解析に失敗しました。別の写真でお試しください');
   } finally {
     els.scanOverlay.hidden = true;
@@ -1374,13 +1379,28 @@ async function handlePhotoUpload(file) {
 // Save / Delete Meal Log & Profile Goal Settings
 // ==========================================================================
 
+let isSavingMeal = false;
+
+function clampNumber(val, min, max) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return min;
+  return Math.max(min, Math.min(max, n));
+}
+
 els.btnSaveMeal.addEventListener('click', async () => {
+  if (isSavingMeal) return;
   if (state.currentSession.dishes.length === 0) {
     showToast('記録する料理を1品以上追加してください');
     return;
   }
   const user = auth.currentUser;
   if (!user || state.authPhase !== 'approved') return;
+
+  const dishesJson = JSON.stringify(state.currentSession.dishes);
+  if (dishesJson.length > 50000) {
+    showToast('料理数が多すぎます。少し減らしてから記録してください');
+    return;
+  }
 
   const slotObj = MEAL_SLOTS.find((s) => s.id === state.activeMealType) || MEAL_SLOTS[1];
   const docId = `${user.uid}_${state.todayKey}_${state.activeMealType}`;
@@ -1394,26 +1414,27 @@ els.btnSaveMeal.addEventListener('click', async () => {
     goal: state.profile.goal
   });
 
-  const safeTitle = (state.currentSession.mealTitle || `${slotObj.label}の記録`).trim().slice(0, 120);
-  const safeThumb = (
-    state.currentSession.thumbnailUrl ||
-    state.currentSession.imageUrl ||
-    PHOTO_PLACEHOLDER
-  ).slice(0, 340000);
-  const dishesJson = JSON.stringify(state.currentSession.dishes).slice(0, 49000);
+  const safeTitle = (
+    (state.currentSession.mealTitle || '').trim() || `${slotObj.label}の記録`
+  ).slice(0, 120);
+  const rawThumb =
+    state.currentSession.thumbnailUrl || state.currentSession.imageUrl || PHOTO_PLACEHOLDER;
+  const safeThumb = rawThumb.length <= 350000 ? rawThumb : PHOTO_PLACEHOLDER;
 
   const mutableFields = {
     mealTitle: safeTitle,
     imageUrl: safeThumb,
     dishesJson,
-    totalCalories: Math.round(totals.calories),
-    totalProtein: Number(totals.protein.toFixed(1)),
-    totalFat: Number(totals.fat.toFixed(1)),
-    totalCarbs: Number(totals.carbs.toFixed(1)),
-    healthScore: mealEval.score,
+    totalCalories: clampNumber(Math.round(totals.calories), 0, 10000),
+    totalProtein: clampNumber(Number(totals.protein.toFixed(1)), 0, 1000),
+    totalFat: clampNumber(Number(totals.fat.toFixed(1)), 0, 1000),
+    totalCarbs: clampNumber(Number(totals.carbs.toFixed(1)), 0, 2000),
+    healthScore: clampNumber(Math.round(mealEval.score), 0, 100),
     updatedAt: serverTimestamp()
   };
 
+  isSavingMeal = true;
+  els.btnSaveMeal.disabled = true;
   try {
     const logRef = doc(db, 'mealLogs', docId);
     if (existing) {
@@ -1434,6 +1455,9 @@ els.btnSaveMeal.addEventListener('click', async () => {
   } catch (err) {
     showToast('記録に失敗しました。通信状況を確認してもう一度お試しください');
     handleFirestoreError(err, existing ? OperationType.UPDATE : OperationType.CREATE, logPath);
+  } finally {
+    isSavingMeal = false;
+    els.btnSaveMeal.disabled = false;
   }
 });
 
@@ -1551,6 +1575,7 @@ els.btnRecheckAccess.addEventListener('click', async () => {
     if (res.ok) {
       const data = await res.json();
       if (data.approved) {
+        state.isAdmin = Boolean(data.isAdmin);
         applyApprovalState(user, 'approved', false);
         showToast('利用許可を確認しました');
         return;
@@ -1717,11 +1742,6 @@ els.tabScopeMeal.addEventListener('click', () => {
 els.tabScopeDaily.addEventListener('click', () => {
   state.activeScope = 'daily';
   syncUrlState();
-  renderAnalysisAndCharts();
-});
-
-els.btnToggleNutrients.addEventListener('click', () => {
-  state.showAllNutrients = !state.showAllNutrients;
   renderAnalysisAndCharts();
 });
 

@@ -329,7 +329,8 @@ async function analyzeWithGemini({ imageBase64, mimeType, mealType, profile }) {
           'Content-Type': 'application/json',
           'x-goog-api-key': apiKey
         },
-        body: requestBody
+        body: requestBody,
+        signal: AbortSignal.timeout(25000)
       }
     );
     if (res.ok) {
@@ -355,19 +356,20 @@ async function analyzeWithGemini({ imageBase64, mimeType, mealType, profile }) {
   const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
   const parsed = JSON.parse(cleaned);
 
-  const dishes = (parsed.dishes || []).map((d, idx) => {
+  const dishes = (Array.isArray(parsed.dishes) ? parsed.dishes : []).map((d, idx) => {
     const baseNutrients = {};
     for (const def of NUTRIENT_DEFS) {
-      baseNutrients[def.key] = Number(d?.nutrients?.[def.key]) || 0;
+      const n = Number(d?.nutrients?.[def.key]);
+      baseNutrients[def.key] = Number.isFinite(n) && n > 0 ? n : 0;
     }
     return {
       instanceId: `ai_dish_${Date.now()}_${idx}`,
       foodId: null,
-      name: d.name || `料理 ${idx + 1}`,
-      category: d.category || '一品料理',
-      unitLabel: d.unitLabel || '1人前',
+      name: String(d?.name || `料理 ${idx + 1}`).trim().slice(0, 80),
+      category: String(d?.category || '一品料理').trim().slice(0, 40),
+      unitLabel: String(d?.unitLabel || '1人前').trim().slice(0, 40),
       ratio: 1.0,
-      confidence: Number(d.confidence) || 0.9,
+      confidence: Number.isFinite(Number(d?.confidence)) ? Number(d.confidence) : 0.9,
       baseNutrients
     };
   });
@@ -447,8 +449,9 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'GET' && url.pathname.startsWith('/shared/')) {
       const rel = path.normalize(url.pathname.replace(/^\/shared\//, ''));
-      const filePath = path.join(SHARED_DIR, rel);
-      if (!filePath.startsWith(SHARED_DIR)) {
+      const filePath = path.resolve(SHARED_DIR, rel);
+      const relFromShared = path.relative(SHARED_DIR, filePath);
+      if (relFromShared.startsWith('..') || path.isAbsolute(relFromShared)) {
         res.writeHead(403);
         return res.end('Forbidden');
       }
@@ -460,8 +463,9 @@ const server = http.createServer(async (req, res) => {
 
     let reqPath = url.pathname === '/' ? '/index.html' : url.pathname;
     const safeRel = path.normalize(reqPath).replace(/^(\.\.(\/|\\|$))+/, '');
-    const staticPath = path.join(PUBLIC_DIR, safeRel);
-    if (!staticPath.startsWith(PUBLIC_DIR)) {
+    const staticPath = path.resolve(PUBLIC_DIR, safeRel.replace(/^[/\\]+/, ''));
+    const relFromPublic = path.relative(PUBLIC_DIR, staticPath);
+    if (relFromPublic.startsWith('..') || path.isAbsolute(relFromPublic)) {
       res.writeHead(403);
       return res.end('Forbidden');
     }

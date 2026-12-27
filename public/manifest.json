@@ -1,10 +1,10 @@
 {
-  "name": "たべいろ",
-  "short_name": "たべいろ",
+  "name": "スプーン",
+  "short_name": "スプーン",
   "description": "食事の写真から14種類の栄養バランスを分析し、管理栄養士みのりがアドバイスする食事記録アプリ",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#f7f7f5",
+  "background_color": "#f7f7f4",
   "theme_color": "#1f6f4a",
   "lang": "ja",
   "icons": [

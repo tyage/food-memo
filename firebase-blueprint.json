@@ -1,0 +1,137 @@
+{
+  "entities": {
+    "MealLog": {
+      "title": "Meal Nutrition Log",
+      "description": "A user's recorded meal with photo thumbnail, recognized dishes JSON, and calculated nutrition metrics.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the meal log owner",
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9_-]+$"
+        },
+        "dateKey": {
+          "type": "string",
+          "description": "Calendar date key in YYYY-MM-DD format",
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "mealType": {
+          "type": "string",
+          "description": "Meal slot identifier (breakfast, lunch, dinner, snack)",
+          "maxLength": 16,
+          "pattern": "^(breakfast|lunch|dinner|snack)$"
+        },
+        "mealTitle": {
+          "type": "string",
+          "description": "Human-readable title of the meal",
+          "maxLength": 120
+        },
+        "imageUrl": {
+          "type": "string",
+          "description": "Compressed photo thumbnail data URI or sample asset path",
+          "maxLength": 350000
+        },
+        "dishesJson": {
+          "type": "string",
+          "description": "JSON-serialized list of dish items and portion multipliers for this meal",
+          "maxLength": 50000
+        },
+        "totalCalories": {
+          "type": "number",
+          "description": "Total meal energy in kcal"
+        },
+        "totalProtein": {
+          "type": "number",
+          "description": "Total protein in grams"
+        },
+        "totalFat": {
+          "type": "number",
+          "description": "Total fat in grams"
+        },
+        "totalCarbs": {
+          "type": "number",
+          "description": "Total carbohydrates in grams"
+        },
+        "healthScore": {
+          "type": "number",
+          "description": "Calculated 0-100 nutrition balance score"
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Server timestamp when first created"
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Server timestamp when last updated"
+        }
+      },
+      "required": [
+        "ownerId",
+        "dateKey",
+        "mealType",
+        "mealTitle",
+        "imageUrl",
+        "dishesJson",
+        "totalCalories",
+        "totalProtein",
+        "totalFat",
+        "totalCarbs",
+        "healthScore",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserProfile": {
+      "title": "User Nutrition Goal Profile",
+      "description": "Per-user dietary goal preset, gender reference, and daily calorie target.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID matching document ID",
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9_-]+$"
+        },
+        "goal": {
+          "type": "string",
+          "description": "Selected diet course (lose, maintain, muscle)",
+          "maxLength": 16,
+          "pattern": "^(lose|maintain|muscle)$"
+        },
+        "gender": {
+          "type": "string",
+          "description": "DRI reference gender (female, male)",
+          "maxLength": 12,
+          "pattern": "^(female|male)$"
+        },
+        "targetCalories": {
+          "type": "number",
+          "description": "Daily target calorie intake in kcal (1000-4500)"
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Server timestamp when last updated"
+        }
+      },
+      "required": [
+        "ownerId",
+        "goal",
+        "gender",
+        "targetCalories",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/mealLogs/{logId}": {
+      "schema": "MealLog",
+      "description": "User meal nutrition records owned by ownerId"
+    },
+    "/userProfiles/{userId}": {
+      "schema": "UserProfile",
+      "description": "User nutrition goal settings keyed by Firebase Auth UID"
+    }
+  }
+}

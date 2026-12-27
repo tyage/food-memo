@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#1f6f4a" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="みのりケア" />
+  <title>みのりケア</title>
+  <meta name="description" content="食事の写真から栄養バランスを分析し、管理栄養士みのりがアドバイスする食事記録アプリ。" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="apple-touch-icon" href="/assets/minori-avatar.jpg" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231f6f4a'/%3E%3Ccircle cx='16' cy='18' r='8' fill='%23ffffff'/%3E%3Cpath d='M16 7c2 1 3 3 3 5' stroke='%23ffffff' stroke-width='2.5' stroke-linecap='round' fill='none'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/index.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <h1 class="brand-title">みのりケア</h1>
+
+      <div class="header-controls">
+        <button id="btn-open-members" type="button" class="btn-ghost" hidden>
+          <span>メンバー管理</span>
+          <span id="pending-requests-badge" class="exception-badge" hidden>0</span>
+        </button>
+
+        <button id="btn-open-goal" type="button" class="btn-ghost" hidden>目標設定</button>
+
+        <div id="user-account-pill" class="user-account-pill" hidden>
+          <span id="user-display-name" class="user-display-name"></span>
+          <button id="btn-signout" type="button" class="btn-text">ログアウト</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="page-container">
+    <!-- Loading Skeleton (prevents layout/state flash while auth & approval resolve) -->
+    <section id="auth-loading-view" class="skeleton-shell" aria-label="読み込み中">
+      <div class="skeleton-bar"></div>
+      <div class="skeleton-grid">
+        <div class="skeleton-block"></div>
+        <div class="skeleton-block"></div>
+      </div>
+    </section>
+
+    <!-- Access Gate (Sign-In / Approval Waiting Screen) -->
+    <section id="access-gate-view" class="gate-shell" hidden>
+      <div class="gate-card">
+        <h2 id="gate-title" class="gate-title">みのりケア</h2>
+        <p id="gate-description" class="gate-desc">
+          利用にはGoogleアカウントでのログインと事前の利用許可が必要です。
+        </p>
+        <p id="gate-account-email" class="gate-email" hidden></p>
+
+        <div id="gate-actions" class="gate-actions">
+          <button id="btn-google-signin" type="button" class="btn btn-primary">
+            Googleでログイン
+          </button>
+          <button id="btn-request-access" type="button" class="btn btn-primary" hidden>
+            利用を申請する
+          </button>
+          <button id="btn-recheck-access" type="button" class="btn btn-secondary" hidden>
+            状態を確認する
+          </button>
+          <button id="btn-gate-signout" type="button" class="btn btn-secondary" hidden>
+            別のアカウントでログイン
+          </button>
+        </div>
+
+        <a id="open-in-browser-link" class="open-browser-link" href="/" target="_blank" rel="noopener noreferrer" hidden>
+          ブラウザで開いてログインする
+        </a>
+      </div>
+    </section>
+
+    <!-- Approved Main Workspace -->
+    <div id="app-workspace" hidden>
+      <!-- Daily Navigation & 4-Meal Slot Bar -->
+      <section class="daily-bar" aria-label="日付と食事区分の選択">
+        <div class="daily-bar-top">
+          <div class="date-nav">
+            <button id="btn-prev-day" type="button" class="icon-btn" aria-label="前の日">‹</button>
+            <label class="date-picker-trigger">
+              <span id="today-date-badge" class="date-label">今日</span>
+              <input id="date-picker" type="date" class="date-picker-input" aria-label="日付を選ぶ" />
+            </label>
+            <button id="btn-next-day" type="button" class="icon-btn" aria-label="次の日">›</button>
+            <button id="btn-back-today" type="button" class="btn-text" hidden>今日へ</button>
+          </div>
+
+          <div class="daily-kcal tabular">
+            <span id="daily-logged-kcal" class="daily-kcal-current">0</span>
+            <span class="daily-kcal-sep">/</span>
+            <span id="daily-target-kcal" class="daily-kcal-target">1,650</span>
+            <span class="daily-kcal-unit">kcal</span>
+          </div>
+        </div>
+
+        <div id="meal-slots-bar" class="meal-slots-bar" role="tablist" aria-label="食事区分"></div>
+        <div id="logged-dates-strip" class="logged-dates-strip" aria-label="過去の記録日" hidden></div>
+      </section>
+
+      <!-- Main 2-Column Workspace -->
+      <div class="workspace-grid">
+        <!-- Left Column: Photo & Dish Editor -->
+        <section class="workspace-surface" aria-label="食事の入力">
+          <div class="surface-block">
+            <div class="block-header">
+              <h2 class="block-title">写真</h2>
+              <span id="photo-exception-badge" class="exception-badge is-warning" hidden>簡易推定</span>
+            </div>
+
+            <div id="photo-dropzone" class="photo-stage">
+              <img id="meal-photo-img" class="photo-preview-img" src="/assets/photo-placeholder.svg" alt="食事の写真" />
+              <div id="scan-overlay" class="scan-overlay" hidden>
+                <span class="scan-label">写真を解析しています…</span>
+              </div>
+            </div>
+
+            <p id="photo-meal-title" class="photo-title" hidden></p>
+
+            <input id="file-input-gallery" type="file" accept="image/*" hidden />
+            <input id="file-input-camera" type="file" accept="image/*" capture="environment" hidden />
+
+            <div class="action-row">
+              <button id="btn-trigger-camera" type="button" class="btn btn-primary">写真を撮る</button>
+              <button id="btn-trigger-upload" type="button" class="btn btn-secondary">写真を選ぶ</button>
+            </div>
+          </div>
+
+          <div class="surface-block">
+            <div class="block-header">
+              <h2 class="block-title">メニュー</h2>
+              <span id="dish-count-caption" class="block-meta tabular" hidden></span>
+            </div>
+
+            <div id="dish-list" class="dish-list"></div>
+
+            <div class="add-dish-box">
+              <label for="dish-search-input" class="sr-only">料理を追加</label>
+              <input
+                id="dish-search-input"
+                type="search"
+                class="text-input"
+                placeholder="料理名で検索して追加（例: 納豆、おにぎり）"
+                autocomplete="off"
+              />
+              <div id="search-results-dropdown" class="search-results-dropdown" hidden></div>
+            </div>
+
+            <div id="save-actions-stack" class="save-actions-stack" hidden>
+              <button id="btn-save-meal" type="button" class="btn btn-primary btn-full">
+                <span id="btn-save-meal-text">昼食に記録する</span>
+              </button>
+              <button id="btn-delete-meal" type="button" class="btn-text btn-danger-text" hidden>
+                この記録を削除する
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Right Column: Advice & Nutrition Breakdown -->
+        <section class="workspace-surface" aria-label="栄養分析とアドバイス">
+          <div class="scope-bar">
+            <div class="segmented-tabs" role="tablist" aria-label="表示範囲">
+              <button id="tab-scope-meal" type="button" class="seg-tab is-active" data-scope="meal">
+                この1食
+              </button>
+              <button id="tab-scope-daily" type="button" class="seg-tab" data-scope="daily">
+                1日合計
+              </button>
+            </div>
+          </div>
+
+          <!-- Shown when there are no dishes to analyze -->
+          <div id="analysis-empty-state" class="empty-analysis">
+            <p class="empty-analysis-text">食事の写真を撮るか料理を追加すると、栄養バランスと管理栄養士みのりのアドバイスが表示されます。</p>
+          </div>
+
+          <!-- Shown only when there are dishes to analyze -->
+          <div id="analysis-content" hidden>
+            <div class="surface-block">
+              <div class="advisor-header">
+                <img class="minori-avatar" src="/assets/minori-avatar.jpg" alt="管理栄養士 みのり" />
+                <div class="advisor-score-group">
+                  <div class="score-line tabular">
+                    <span id="health-score-num" class="score-value">0</span>
+                    <span class="score-unit">点</span>
+                    <span id="advice-rank-label" class="rank-label"></span>
+                  </div>
+                  <h3 id="advisor-headline" class="advice-headline"></h3>
+                </div>
+              </div>
+
+              <div class="advice-points">
+                <div class="advice-item">
+                  <span class="advice-item-label is-good">良い点</span>
+                  <p id="advice-good-text" class="advice-item-body"></p>
+                </div>
+                <div class="advice-item">
+                  <span class="advice-item-label is-improve">改善ポイント</span>
+                  <p id="advice-improve-text" class="advice-item-body"></p>
+                </div>
+              </div>
+
+              <div id="addons-box" class="addons-section" hidden>
+                <h4 class="sub-heading">ちょい足し提案</h4>
+                <div id="addons-list" class="addons-list"></div>
+              </div>
+            </div>
+
+            <div class="surface-block">
+              <div class="block-header">
+                <h2 class="block-title">PFCバランス</h2>
+                <span id="pfc-ratio-readout" class="block-meta tabular"></span>
+              </div>
+
+              <div class="pfc-track" aria-hidden="true">
+                <div id="pfc-seg-p" class="pfc-seg-p"></div>
+                <div id="pfc-seg-f" class="pfc-seg-f"></div>
+                <div id="pfc-seg-c" class="pfc-seg-c"></div>
+              </div>
+
+              <div class="pfc-summary-grid tabular">
+                <div class="pfc-summary-item">
+                  <span class="pfc-key"><span class="pfc-swatch is-p"></span>たんぱく質</span>
+                  <span id="kpi-protein" class="pfc-val">0g</span>
+                  <span id="kpi-protein-sub" class="pfc-target"></span>
+                </div>
+                <div class="pfc-summary-item">
+                  <span class="pfc-key"><span class="pfc-swatch is-f"></span>脂質</span>
+                  <span id="kpi-fat" class="pfc-val">0g</span>
+                  <span id="kpi-fat-sub" class="pfc-target"></span>
+                </div>
+                <div class="pfc-summary-item">
+                  <span class="pfc-key"><span class="pfc-swatch is-c"></span>炭水化物</span>
+                  <span id="kpi-carbs" class="pfc-val">0g</span>
+                  <span id="kpi-carbs-sub" class="pfc-target"></span>
+                </div>
+              </div>
+            </div>
+
+            <div class="surface-block">
+              <div class="block-header">
+                <h2 class="block-title">栄養素の過不足</h2>
+              </div>
+
+              <div id="nutrient-rows" class="nutrient-rows tabular"></div>
+
+              <button id="btn-toggle-nutrients" type="button" class="btn-text show-more-btn" hidden>
+                すべての栄養素を見る
+              </button>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <!-- Goal Settings Modal -->
+  <div id="goal-modal" class="modal-backdrop" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="goal-modal-title">
+      <div class="modal-header">
+        <h2 id="goal-modal-title" class="block-title">目標設定</h2>
+        <button id="btn-close-goal" type="button" class="icon-btn" aria-label="閉じる">×</button>
+      </div>
+      <form id="goal-form" class="modal-body">
+        <fieldset class="form-fieldset">
+          <legend class="form-label">目的コース</legend>
+          <div class="radio-list">
+            <label class="radio-row">
+              <input type="radio" name="goal" value="lose" checked />
+              <span>ゆるやか減量</span>
+            </label>
+            <label class="radio-row">
+              <input type="radio" name="goal" value="maintain" />
+              <span>健康維持</span>
+            </label>
+            <label class="radio-row">
+              <input type="radio" name="goal" value="muscle" />
+              <span>筋肉増量</span>
+            </label>
+          </div>
+        </fieldset>
+
+        <div class="input-row-2">
+          <div class="form-field">
+            <label for="select-gender" class="form-label">性別基準</label>
+            <select id="select-gender" name="gender" class="text-input">
+              <option value="female">女性基準</option>
+              <option value="male">男性基準</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="input-target-kcal" class="form-label">1日の目標カロリー (kcal)</label>
+            <input id="input-target-kcal" name="targetCalories" type="number" min="1100" max="3600" step="50" value="1650" class="text-input tabular" />
+          </div>
+        </div>
+
+        <button type="submit" class="btn btn-primary btn-full">設定を保存する</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Admin Member Management Modal -->
+  <div id="members-modal" class="modal-backdrop" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="members-modal-title">
+      <div class="modal-header">
+        <h2 id="members-modal-title" class="block-title">メンバー管理</h2>
+        <button id="btn-close-members" type="button" class="icon-btn" aria-label="閉じる">×</button>
+      </div>
+      <div class="modal-body">
+        <section id="pending-requests-section" class="admin-section" hidden>
+          <h3 class="sub-heading">承認待ちの申請</h3>
+          <div id="pending-requests-list" class="member-list"></div>
+        </section>
+
+        <section class="admin-section">
+          <form id="add-member-form" class="add-member-form">
+            <div class="form-field">
+              <label for="input-member-email" class="form-label">Googleメールアドレスを登録して許可</label>
+              <div class="inline-form-row">
+                <input
+                  id="input-member-email"
+                  type="email"
+                  class="text-input"
+                  placeholder="example@gmail.com"
+                  required
+                />
+                <button type="submit" class="btn btn-primary">許可する</button>
+              </div>
+            </div>
+          </form>
+        </section>
+
+        <section class="admin-section">
+          <h3 class="sub-heading">許可済みメンバー</h3>
+          <div id="approved-members-list" class="member-list"></div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- Desktop Webcam Modal -->
+  <div id="camera-modal" class="modal-backdrop" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="camera-modal-title">
+      <div class="modal-header">
+        <h2 id="camera-modal-title" class="block-title">カメラで撮影</h2>
+        <button id="btn-close-camera" type="button" class="icon-btn" aria-label="閉じる">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="camera-video-box">
+          <video id="camera-video" autoplay playsinline></video>
+        </div>
+        <div class="action-row">
+          <button id="btn-snap-photo" type="button" class="btn btn-primary">撮影する</button>
+          <button id="btn-fallback-file" type="button" class="btn btn-secondary">ファイルから選ぶ</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast-banner" class="toast-banner" hidden></div>
+
+  <script type="module" src="/app.bundle.js"></script>
+</body>
+</html>

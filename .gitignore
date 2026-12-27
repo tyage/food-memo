@@ -1,0 +1,8 @@
+node_modules/
+.env
+.env.*
+data/
+public/app.bundle.js
+firebase-applet-config.json
+.firebaserc
+.DS_Store

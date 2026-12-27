@@ -1,0 +1,491 @@
+import http from 'node:http';
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  NUTRIENT_DEFS,
+  GOAL_PRESETS,
+  buildSmartDemoFallback
+} from './shared/nutritionData.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const PUBLIC_DIR = path.join(__dirname, 'public');
+const SHARED_DIR = path.join(__dirname, 'shared');
+const PORT = Number(process.env.PORT) || 8080;
+const HOST = process.env.K_SERVICE ? '0.0.0.0' : '127.0.0.1';
+const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+const FIREBASE_CERTS_URL =
+  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.svg': 'image/svg+xml'
+};
+
+function sendJson(res, statusCode, payload) {
+  res.writeHead(statusCode, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(payload));
+}
+
+async function readJsonBody(req, maxBytes = 15 * 1024 * 1024) {
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of req) {
+    total += chunk.length;
+    if (total > maxBytes) {
+      throw new Error('画像サイズが大きすぎます（上限10MB目安）');
+    }
+    chunks.push(chunk);
+  }
+  const text = Buffer.concat(chunks).toString('utf8');
+  return text ? JSON.parse(text) : {};
+}
+
+const DEFAULT_GEMINI_MODELS = [
+  process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
+  'gemini-flash-lite-latest'
+];
+
+let cachedFirebaseConfig = null;
+async function getFirebaseConfig() {
+  if (cachedFirebaseConfig) return cachedFirebaseConfig;
+  try {
+    const raw = await fs.readFile(path.join(__dirname, 'firebase-applet-config.json'), 'utf8');
+    const cfg = JSON.parse(raw);
+    if (cfg?.projectId) {
+      cachedFirebaseConfig = {
+        projectId: cfg.projectId,
+        firestoreDatabaseId: cfg.firestoreDatabaseId || '(default)',
+        upstreamHost: `${cfg.projectId}.firebaseapp.com`
+      };
+      return cachedFirebaseConfig;
+    }
+  } catch {
+    // Fallback if config cannot be read
+  }
+  return null;
+}
+
+let cachedCerts = null;
+let cachedCertsExpiresAt = 0;
+
+async function getFirebasePublicCerts(forceRefresh = false) {
+  if (!forceRefresh && cachedCerts && Date.now() < cachedCertsExpiresAt) {
+    return cachedCerts;
+  }
+  const res = await fetch(FIREBASE_CERTS_URL);
+  if (!res.ok) {
+    throw new Error(`Failed to fetch Firebase auth certificates (${res.status})`);
+  }
+  const certs = await res.json();
+  const cacheControl = res.headers.get('cache-control') || '';
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+  const maxAgeSec = maxAgeMatch ? Number(maxAgeMatch[1]) : 3600;
+  cachedCerts = certs;
+  cachedCertsExpiresAt = Date.now() + Math.max(60, maxAgeSec - 30) * 1000;
+  return certs;
+}
+
+function decodeBase64UrlJson(segment) {
+  return JSON.parse(Buffer.from(segment, 'base64url').toString('utf8'));
+}
+
+async function verifyFirebaseIdToken(idToken) {
+  if (!idToken || typeof idToken !== 'string') return null;
+  const parts = idToken.split('.');
+  if (parts.length !== 3) return null;
+
+  const cfg = await getFirebaseConfig();
+  if (!cfg?.projectId) return null;
+
+  let header;
+  let payload;
+  try {
+    header = decodeBase64UrlJson(parts[0]);
+    payload = decodeBase64UrlJson(parts[1]);
+  } catch {
+    return null;
+  }
+
+  if (header?.alg !== 'RS256' || typeof header?.kid !== 'string') return null;
+
+  let certs = await getFirebasePublicCerts(false);
+  let certPem = certs[header.kid];
+  if (!certPem) {
+    certs = await getFirebasePublicCerts(true);
+    certPem = certs[header.kid];
+  }
+  if (!certPem) return null;
+
+  const verifier = crypto.createVerify('RSA-SHA256');
+  verifier.update(`${parts[0]}.${parts[1]}`);
+  verifier.end();
+  const sigBuf = Buffer.from(parts[2], 'base64url');
+  if (!verifier.verify(certPem, sigBuf)) return null;
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (payload.aud !== cfg.projectId) return null;
+  if (payload.iss !== `https://securetoken.google.com/${cfg.projectId}`) return null;
+  if (typeof payload.sub !== 'string' || payload.sub.length === 0) return null;
+  if (typeof payload.exp !== 'number' || payload.exp <= nowSec) return null;
+  if (typeof payload.iat !== 'number' || payload.iat > nowSec + 300) return null;
+  if (payload.email_verified !== true || typeof payload.email !== 'string') return null;
+
+  return {
+    uid: payload.sub,
+    email: payload.email.trim().toLowerCase(),
+    name: typeof payload.name === 'string' ? payload.name : '',
+    idToken
+  };
+}
+
+function extractBearerToken(req) {
+  const authHeader = req.headers.authorization || '';
+  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  return match ? match[1].trim() : null;
+}
+
+async function checkUserApproval(authUser) {
+  if (!authUser) return { approved: false, isAdmin: false };
+  if (ADMIN_EMAIL && authUser.email === ADMIN_EMAIL) {
+    return { approved: true, isAdmin: true };
+  }
+
+  const cfg = await getFirebaseConfig();
+  if (!cfg) return { approved: false, isAdmin: false };
+
+  const baseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    cfg.projectId
+  )}/databases/${encodeURIComponent(cfg.firestoreDatabaseId)}/documents`;
+  const headers = { Authorization: `Bearer ${authUser.idToken}` };
+
+  try {
+    const adminRes = await fetch(
+      `${baseUrl}/admins/${encodeURIComponent(authUser.email)}`,
+      { headers }
+    );
+    if (adminRes.ok) {
+      return { approved: true, isAdmin: true };
+    }
+
+    const allowRes = await fetch(
+      `${baseUrl}/allowedUsers/${encodeURIComponent(authUser.email)}`,
+      { headers }
+    );
+    if (!allowRes.ok) {
+      return { approved: false, isAdmin: false };
+    }
+    const docData = await allowRes.json();
+    const status = docData?.fields?.status?.stringValue;
+    return { approved: status === 'approved', isAdmin: false };
+  } catch (err) {
+    console.error('Allowlist verification error:', err.message);
+    return { approved: false, isAdmin: false };
+  }
+}
+
+async function readRawBody(req, maxBytes = 2 * 1024 * 1024) {
+  if (req.method === 'GET' || req.method === 'HEAD') return undefined;
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of req) {
+    total += chunk.length;
+    if (total > maxBytes) {
+      throw new Error('リクエストサイズが大きすぎます');
+    }
+    chunks.push(chunk);
+  }
+  return chunks.length ? Buffer.concat(chunks) : undefined;
+}
+
+async function proxyFirebaseAuth(req, res, url) {
+  const cfg = await getFirebaseConfig();
+  const upstreamHost = cfg?.upstreamHost;
+  if (!upstreamHost) {
+    res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' });
+    return res.end('Firebase auth upstream not configured');
+  }
+
+  const targetUrl = `https://${upstreamHost}${url.pathname}${url.search}`;
+  const forwardHeaders = {};
+  for (const name of ['content-type', 'accept', 'accept-language', 'user-agent', 'cookie']) {
+    if (req.headers[name]) forwardHeaders[name] = req.headers[name];
+  }
+
+  const body = await readRawBody(req);
+  const upstreamRes = await fetch(targetUrl, {
+    method: req.method,
+    headers: forwardHeaders,
+    body,
+    redirect: 'manual'
+  });
+
+  const skipHeaders = new Set([
+    'connection',
+    'keep-alive',
+    'transfer-encoding',
+    'content-encoding',
+    'content-length',
+    'host'
+  ]);
+  const outHeaders = {};
+  upstreamRes.headers.forEach((value, key) => {
+    if (!skipHeaders.has(key.toLowerCase())) {
+      outHeaders[key] = value;
+    }
+  });
+  if (typeof upstreamRes.headers.getSetCookie === 'function') {
+    const cookies = upstreamRes.headers.getSetCookie();
+    if (cookies.length) outHeaders['set-cookie'] = cookies;
+  }
+
+  const buf = Buffer.from(await upstreamRes.arrayBuffer());
+  outHeaders['content-length'] = String(buf.length);
+  res.writeHead(upstreamRes.status, outHeaders);
+  return res.end(req.method === 'HEAD' ? undefined : buf);
+}
+
+async function analyzeWithGemini({ imageBase64, mimeType, mealType, profile }) {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) return null;
+
+  const goalInfo = GOAL_PRESETS[profile?.goal] || GOAL_PRESETS.lose;
+  const prompt = `あなたは日本の食事管理アプリのAI管理栄養士「みのり」です。
+添付された食事の写真を注意深く観察し、写っているすべての料理・小鉢・付け合わせ・飲み物を特定して、日本食品標準成分表ベースで現実的な分量と14項目の栄養価を推定してください。
+（例：焼き鳥なら本数や部位、添えられた枝豆やキャベツ、定食ならご飯・汁物・副菜まで漏れなく分解してください）
+ユーザーの目標コースは「${goalInfo.label}」（1日目標 ${profile?.targetCalories || goalInfo.defaultCalories} kcal）、食事区分は「${mealType || '昼食'}」です。
+
+必ず以下のJSON形式のみで出力してください（Markdownのコードブロック不要）:
+{
+  "mealTitle": "写真全体のわかりやすい食事名（例: 焼き鳥盛り合わせと枝豆、鶏の唐揚げ定食 等）",
+  "dishes": [
+    {
+      "name": "料理名（日本語）",
+      "category": "主食 | 主菜 | 副菜 | 汁物 | 一品料理 | 乳製品・間食 | 果物・間食 のいずれか",
+      "unitLabel": "推定分量（例: 4本 約160g、小鉢1皿 約60g、茶碗1杯 150g 等）",
+      "confidence": 0.92,
+      "nutrients": {
+        "calories": 250,
+        "protein": 18.5,
+        "fat": 8.2,
+        "carbs": 24.0,
+        "sugar": 22.1,
+        "fiber": 1.9,
+        "salt": 1.3,
+        "satFat": 2.1,
+        "calcium": 35,
+        "iron": 1.1,
+        "vitA": 80,
+        "vitB1": 0.14,
+        "vitB2": 0.16,
+        "vitC": 12
+      }
+    }
+  ],
+  "customAiAdvice": {
+    "headline": "管理栄養士みのりからの一言見出し（30文字前後）",
+    "goodPoint": "この食事の栄養面で褒めたい良いポイント（具体的・温かい口調で80〜130文字）",
+    "improvePoint": "不足または過剰な栄養素と、次の食事やちょい足しでの具体的な改善アドバイス（90〜150文字）"
+  }
+}`;
+
+  const requestBody = JSON.stringify({
+    contents: [
+      {
+        parts: [
+          { text: prompt },
+          {
+            inlineData: {
+              mimeType: mimeType || 'image/jpeg',
+              data: imageBase64
+            }
+          }
+        ]
+      }
+    ],
+    generationConfig: {
+      temperature: 0.2,
+      responseMimeType: 'application/json'
+    }
+  });
+
+  let lastError = null;
+  let response = null;
+  for (const modelName of [...new Set(DEFAULT_GEMINI_MODELS)]) {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey
+        },
+        body: requestBody
+      }
+    );
+    if (res.ok) {
+      response = res;
+      break;
+    }
+    const errText = await res.text();
+    lastError = { status: res.status, message: errText.slice(0, 200) };
+    if (res.status !== 404 && res.status !== 503) {
+      break;
+    }
+  }
+
+  if (!response) {
+    const status = lastError?.status || 500;
+    const err = new Error(`画像認識エラー (${status}): ${lastError?.message || 'unknown'}`);
+    err.statusCode = status;
+    throw err;
+  }
+
+  const result = await response.json();
+  const rawText = result?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+  const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
+  const parsed = JSON.parse(cleaned);
+
+  const dishes = (parsed.dishes || []).map((d, idx) => {
+    const baseNutrients = {};
+    for (const def of NUTRIENT_DEFS) {
+      baseNutrients[def.key] = Number(d?.nutrients?.[def.key]) || 0;
+    }
+    return {
+      instanceId: `ai_dish_${Date.now()}_${idx}`,
+      foodId: null,
+      name: d.name || `料理 ${idx + 1}`,
+      category: d.category || '一品料理',
+      unitLabel: d.unitLabel || '1人前',
+      ratio: 1.0,
+      confidence: Number(d.confidence) || 0.9,
+      baseNutrients
+    };
+  });
+
+  return {
+    mode: 'ai',
+    mealTitle: parsed.mealTitle || '写真解析メニュー',
+    dishes,
+    customAiAdvice: parsed.customAiAdvice || null
+  };
+}
+
+const server = http.createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+
+    if (url.pathname.startsWith('/__/auth/') || url.pathname.startsWith('/__/firebase/')) {
+      return await proxyFirebaseAuth(req, res, url);
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/status') {
+      return sendJson(res, 200, {
+        visionEnabled: Boolean(process.env.GEMINI_API_KEY),
+        approvalRequired: true
+      });
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/me') {
+      const token = extractBearerToken(req);
+      const authUser = await verifyFirebaseIdToken(token);
+      if (!authUser) {
+        return sendJson(res, 401, { error: 'ログインが必要です。' });
+      }
+      const access = await checkUserApproval(authUser);
+      return sendJson(res, 200, {
+        email: authUser.email,
+        isAdmin: access.isAdmin,
+        approved: access.approved
+      });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/analyze') {
+      const token = extractBearerToken(req);
+      const authUser = await verifyFirebaseIdToken(token);
+      if (!authUser) {
+        return sendJson(res, 401, { error: 'ログインが必要です。' });
+      }
+      const access = await checkUserApproval(authUser);
+      if (!access.approved) {
+        return sendJson(res, 403, { error: '利用許可が必要です。管理者の承認をお待ちください。' });
+      }
+
+      const body = await readJsonBody(req);
+      const { imageBase64, mimeType, fileName, colorHint, mealType, profile } = body;
+
+      if (!imageBase64) {
+        return sendJson(res, 400, { error: '画像データが見つかりません。' });
+      }
+
+      if (process.env.GEMINI_API_KEY) {
+        try {
+          const aiResult = await analyzeWithGemini({ imageBase64, mimeType, mealType, profile });
+          if (aiResult && aiResult.dishes?.length > 0) {
+            return sendJson(res, 200, aiResult);
+          }
+        } catch (apiErr) {
+          console.error('Vision API error:', apiErr.message);
+          return sendJson(res, 200, {
+            ...buildSmartDemoFallback({ fileName, colorHint, mealType }),
+            visionErrorStatus: apiErr.statusCode || 500
+          });
+        }
+      }
+
+      return sendJson(res, 200, buildSmartDemoFallback({ fileName, colorHint, mealType }));
+    }
+
+    if (req.method === 'GET' && url.pathname.startsWith('/shared/')) {
+      const rel = path.normalize(url.pathname.replace(/^\/shared\//, ''));
+      const filePath = path.join(SHARED_DIR, rel);
+      if (!filePath.startsWith(SHARED_DIR)) {
+        res.writeHead(403);
+        return res.end('Forbidden');
+      }
+      const content = await fs.readFile(filePath);
+      const ext = path.extname(filePath).toLowerCase();
+      res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
+      return res.end(content);
+    }
+
+    let reqPath = url.pathname === '/' ? '/index.html' : url.pathname;
+    const safeRel = path.normalize(reqPath).replace(/^(\.\.(\/|\\|$))+/, '');
+    const staticPath = path.join(PUBLIC_DIR, safeRel);
+    if (!staticPath.startsWith(PUBLIC_DIR)) {
+      res.writeHead(403);
+      return res.end('Forbidden');
+    }
+
+    try {
+      const stat = await fs.stat(staticPath);
+      const target = stat.isDirectory() ? path.join(staticPath, 'index.html') : staticPath;
+      const content = await fs.readFile(target);
+      const ext = path.extname(target).toLowerCase();
+      res.writeHead(200, {
+        'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+        'Cache-Control': 'no-cache'
+      });
+      return res.end(content);
+    } catch {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      return res.end('Not Found');
+    }
+  } catch (err) {
+    console.error('Server error:', err);
+    return sendJson(res, 500, { error: err.message || 'サーバーエラーが発生しました' });
+  }
+});
+
+server.listen(PORT, HOST, () => {
+  console.log(`Minori Care server listening on http://localhost:${PORT}`);
+});

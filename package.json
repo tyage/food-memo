@@ -1,0 +1,19 @@
+{
+  "name": "minori-care-nutrition-advisor",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/client.js --bundle --format=esm --minify --outfile=public/app.bundle.js",
+    "start": "node server.js",
+    "dev": "node server.js"
+  },
+  "dependencies": {
+    "firebase": "^11.4.0"
+  },
+  "devDependencies": {
+    "@firebase/eslint-plugin-security-rules": "0.0.2",
+    "esbuild": "^0.25.0",
+    "eslint": "^9.0.0"
+  }
+}

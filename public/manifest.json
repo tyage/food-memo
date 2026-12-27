@@ -1,0 +1,17 @@
+{
+  "name": "みのりケア — AI食事栄養アドバイス",
+  "short_name": "みのりケア",
+  "description": "食事の写真から14種類の栄養バランスを分析し、専属管理栄養士みのりがアドバイスする食事管理アプリ",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f9f7f2",
+  "theme_color": "#2a7953",
+  "lang": "ja",
+  "icons": [
+    {
+      "src": "/assets/minori-avatar.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg"
+    }
+  ]
+}

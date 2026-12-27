@@ -8,6 +8,9 @@ import {
 } from 'firebase/auth';
 import {
   getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   collection,
   doc,
   query,
@@ -18,6 +21,8 @@ import {
   deleteDoc,
   serverTimestamp
 } from 'firebase/firestore';
+import { BrowserMultiFormatReader } from '@zxing/browser';
+import { BarcodeFormat, DecodeHintType } from '@zxing/library';
 import firebaseConfig from '../firebase-applet-config.json';
 import {
   NUTRIENT_DEFS,
@@ -32,10 +37,20 @@ import {
 } from '../shared/nutritionData.js';
 
 // ==========================================================================
-// Firebase Initialization (Auth + Named Firestore Database)
+// Firebase Initialization (Auth + Named Firestore Database w/ Offline Cache)
 // ==========================================================================
 
 const PHOTO_PLACEHOLDER = '/assets/photo-placeholder.svg';
+const MAX_PHOTOS_PER_MEAL = 5;
+
+function isSafeImageSrc(url) {
+  if (typeof url !== 'string' || url.length === 0 || url.length > 350000) return false;
+  return (
+    url === PHOTO_PLACEHOLDER ||
+    (url.length <= 128 && /^\/assets\/[A-Za-z0-9_-]+\.[A-Za-z0-9]+$/.test(url)) ||
+    /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(url)
+  );
+}
 
 const runtimeFirebaseConfig = { ...firebaseConfig };
 if (
@@ -49,9 +64,18 @@ if (
 
 const app = initializeApp(runtimeFirebaseConfig);
 const auth = getAuth(app);
-const db = firebaseConfig.firestoreDatabaseId
-  ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
-  : getFirestore(app);
+let db;
+try {
+  db = initializeFirestore(
+    app,
+    { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) },
+    firebaseConfig.firestoreDatabaseId || undefined
+  );
+} catch {
+  db = firebaseConfig.firestoreDatabaseId
+    ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
+    : getFirestore(app);
+}
 
 const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
@@ -112,10 +136,9 @@ function formatDateNavLabel(key = getTodayKey()) {
 
 function createEmptySession() {
   return {
-    imageUrl: PHOTO_PLACEHOLDER,
-    thumbnailUrl: '',
+    photos: [],
+    activePhotoIndex: 0,
     mealTitle: '',
-    hasPhoto: false,
     isFallback: false,
     isSaved: false,
     dishes: [],
@@ -167,6 +190,7 @@ const state = {
   logsByDate: {},
   activeMealType: initialUrl.activeMealType,
   activeScope: initialUrl.activeScope,
+  saveState: 'idle', // 'idle' | 'saving' | 'saved' | 'error'
   currentSession: createEmptySession(),
   adminRequests: [],
   adminAllowedUsers: [],
@@ -175,6 +199,7 @@ const state = {
 
 const els = {
   // Header
+  offlineBadge: document.getElementById('offline-badge'),
   btnOpenMembers: document.getElementById('btn-open-members'),
   pendingRequestsBadge: document.getElementById('pending-requests-badge'),
   btnOpenGoal: document.getElementById('btn-open-goal'),
@@ -212,18 +237,21 @@ const els = {
   photoExceptionBadge: document.getElementById('photo-exception-badge'),
   mealPhotoImg: document.getElementById('meal-photo-img'),
   scanOverlay: document.getElementById('scan-overlay'),
+  scanOverlayLabel: document.getElementById('scan-overlay-label'),
+  photoThumbsStrip: document.getElementById('photo-thumbs-strip'),
   photoMealTitle: document.getElementById('photo-meal-title'),
   fileInputGallery: document.getElementById('file-input-gallery'),
   fileInputCamera: document.getElementById('file-input-camera'),
   btnTriggerCamera: document.getElementById('btn-trigger-camera'),
   btnTriggerUpload: document.getElementById('btn-trigger-upload'),
+  btnTriggerBarcode: document.getElementById('btn-trigger-barcode'),
   dishCountCaption: document.getElementById('dish-count-caption'),
   dishList: document.getElementById('dish-list'),
   dishSearchInput: document.getElementById('dish-search-input'),
   searchResultsDropdown: document.getElementById('search-results-dropdown'),
   saveActionsStack: document.getElementById('save-actions-stack'),
-  btnSaveMeal: document.getElementById('btn-save-meal'),
-  btnSaveMealText: document.getElementById('btn-save-meal-text'),
+  saveStatusText: document.getElementById('save-status-text'),
+  btnRetrySave: document.getElementById('btn-retry-save'),
   btnDeleteMeal: document.getElementById('btn-delete-meal'),
 
   // Right Column
@@ -273,6 +301,19 @@ const els = {
   btnSnapPhoto: document.getElementById('btn-snap-photo'),
   btnFallbackFile: document.getElementById('btn-fallback-file'),
 
+  // Barcode Modal
+  barcodeModal: document.getElementById('barcode-modal'),
+  btnCloseBarcode: document.getElementById('btn-close-barcode'),
+  barcodeVideoWrap: document.getElementById('barcode-video-wrap'),
+  barcodeVideo: document.getElementById('barcode-video'),
+  barcodeStatus: document.getElementById('barcode-status'),
+  barcodeNotfoundBox: document.getElementById('barcode-notfound-box'),
+  barcodeNotfoundMsg: document.getElementById('barcode-notfound-msg'),
+  btnBarcodePhotoLabel: document.getElementById('btn-barcode-photo-label'),
+  barcodeManualForm: document.getElementById('barcode-manual-form'),
+  barcodeManualInput: document.getElementById('barcode-manual-input'),
+  btnBarcodeSearch: document.getElementById('btn-barcode-search'),
+
   toastBanner: document.getElementById('toast-banner')
 };
 
@@ -299,12 +340,22 @@ function getTodayLog() {
 }
 
 function loadSavedIntoSession(saved) {
-  const hasRealPhoto = Boolean(saved.imageUrl && saved.imageUrl !== PHOTO_PLACEHOLDER);
+  let urls = [];
+  if (Array.isArray(saved.photos) && saved.photos.length > 0) {
+    urls = saved.photos.filter((u) => isSafeImageSrc(u) && u !== PHOTO_PLACEHOLDER);
+  }
+  if (urls.length === 0 && isSafeImageSrc(saved.imageUrl) && saved.imageUrl !== PHOTO_PLACEHOLDER) {
+    urls = [saved.imageUrl];
+  }
+  const photos = urls.slice(0, MAX_PHOTOS_PER_MEAL).map((url, idx) => ({
+    id: `saved_photo_${idx}_${Date.now()}`,
+    imageUrl: url,
+    thumbnailUrl: url
+  }));
   return {
-    imageUrl: saved.imageUrl || PHOTO_PLACEHOLDER,
-    thumbnailUrl: saved.imageUrl || PHOTO_PLACEHOLDER,
+    photos,
+    activePhotoIndex: 0,
     mealTitle: saved.mealTitle || '',
-    hasPhoto: hasRealPhoto,
     isFallback: false,
     isSaved: true,
     dishes: structuredClone(saved.dishes || []),
@@ -393,6 +444,8 @@ async function signInWithGoogle() {
   }
 }
 
+const knownSavedDocIds = new Set();
+
 function startApprovedUserListeners(user) {
   if (unsubProfile || unsubMealLogs) return;
 
@@ -418,7 +471,9 @@ function startApprovedUserListeners(user) {
     logsQuery,
     (snapshot) => {
       const nextLogs = {};
+      knownSavedDocIds.clear();
       snapshot.forEach((docSnap) => {
+        knownSavedDocIds.add(docSnap.id);
         const data = docSnap.data();
         const dKey = data.dateKey;
         const mType = data.mealType;
@@ -432,18 +487,35 @@ function startApprovedUserListeners(user) {
         } catch {
           parsedDishes = [];
         }
+        let parsedPhotos = [];
+        if (typeof data.photosJson === 'string' && data.photosJson.length >= 2) {
+          try {
+            const arr = JSON.parse(data.photosJson);
+            if (Array.isArray(arr)) {
+              parsedPhotos = arr.filter((u) => isSafeImageSrc(u) && u !== PHOTO_PLACEHOLDER);
+            }
+          } catch {
+            parsedPhotos = [];
+          }
+        }
         nextLogs[dKey][mType] = {
           docId: docSnap.id,
           mealTitle: data.mealTitle,
-          imageUrl: data.imageUrl || PHOTO_PLACEHOLDER,
+          imageUrl: isSafeImageSrc(data.imageUrl) ? data.imageUrl : PHOTO_PLACEHOLDER,
+          photos: parsedPhotos,
           dishes: parsedDishes,
           createdAt: data.createdAt || null
         };
       });
       state.logsByDate = nextLogs;
       const activeSaved = nextLogs[state.todayKey]?.[state.activeMealType];
-      if (activeSaved && !state.currentSession.hasPhoto && state.currentSession.dishes.length === 0) {
+      if (
+        activeSaved &&
+        state.currentSession.photos.length === 0 &&
+        state.currentSession.dishes.length === 0
+      ) {
         state.currentSession = loadSavedIntoSession(activeSaved);
+        state.saveState = 'saved';
       }
       renderAll();
     },
@@ -504,10 +576,12 @@ function applyApprovalState(user, allowStatus, hasPendingRequest) {
 
 onAuthStateChanged(auth, (user) => {
   teardownAllListeners();
+  knownSavedDocIds.clear();
   state.currentUser = user;
   state.logsByDate = {};
   state.adminRequests = [];
   state.adminAllowedUsers = [];
+  state.saveState = 'idle';
   state.currentSession = createEmptySession();
 
   if (!user) {
@@ -836,25 +910,35 @@ async function removeMember(member) {
 // ==========================================================================
 
 function selectMealSlot(slotId) {
+  if (slotId !== state.activeMealType) {
+    flushPendingAutoSave();
+  }
   const prevSlot = state.activeMealType;
   const prevSaved = getTodayLog()[prevSlot];
   state.activeMealType = slotId;
   const saved = getTodayLog()[slotId];
   if (saved) {
     state.currentSession = loadSavedIntoSession(saved);
+    state.saveState = 'saved';
   } else if (prevSlot !== slotId && (prevSaved || state.currentSession.isSaved)) {
     state.currentSession = createEmptySession();
+    state.saveState = 'idle';
+  } else if (state.currentSession.dishes.length > 0) {
+    state.saveState = 'idle';
+    scheduleAutoSave(0);
   }
   syncUrlState();
   renderAll();
 }
 
 function changeViewDate(key) {
+  flushPendingAutoSave();
   const today = getTodayKey();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(key) || key > today) key = today;
   state.todayKey = key;
   const saved = getTodayLog()[state.activeMealType];
   state.currentSession = saved ? loadSavedIntoSession(saved) : createEmptySession();
+  state.saveState = saved ? 'saved' : 'idle';
   syncUrlState();
   renderAll();
 }
@@ -991,9 +1075,79 @@ function renderLoggedDatesStrip() {
   }
 }
 
+function renderSaveFooter() {
+  const existingEntry = getTodayLog()[state.activeMealType];
+  const hasDishes = state.currentSession.dishes.length > 0;
+  els.saveActionsStack.hidden = !(hasDishes || existingEntry);
+  els.btnDeleteMeal.hidden = !existingEntry;
+  els.btnRetrySave.hidden = state.saveState !== 'error';
+
+  els.saveStatusText.classList.toggle('is-error', state.saveState === 'error');
+  if (state.saveState === 'saving') {
+    els.saveStatusText.textContent = '保存しています…';
+  } else if (state.saveState === 'error') {
+    els.saveStatusText.textContent = '保存に失敗しました';
+  } else if (!hasDishes && existingEntry) {
+    els.saveStatusText.textContent = '料理が空です（削除から記録を消せます）';
+  } else if (state.saveState === 'saved' || state.currentSession.isSaved) {
+    els.saveStatusText.textContent = navigator.onLine
+      ? '自動保存済み'
+      : 'オフライン保存済み（接続時に同期）';
+  } else {
+    els.saveStatusText.textContent = '';
+  }
+}
+
 function renderPhotoAndActions() {
-  els.mealPhotoImg.src = state.currentSession.imageUrl || PHOTO_PLACEHOLDER;
+  const photos = state.currentSession.photos || [];
+  if (state.currentSession.activePhotoIndex >= photos.length) {
+    state.currentSession.activePhotoIndex = Math.max(0, photos.length - 1);
+  }
+  const activePhoto = photos[state.currentSession.activePhotoIndex] || null;
+  els.mealPhotoImg.src = activePhoto?.imageUrl || PHOTO_PLACEHOLDER;
   els.photoExceptionBadge.hidden = !state.currentSession.isFallback;
+
+  if (photos.length >= 2) {
+    els.photoThumbsStrip.hidden = false;
+    els.photoThumbsStrip.innerHTML = '';
+    photos.forEach((photo, idx) => {
+      const wrap = document.createElement('div');
+      wrap.className = 'photo-thumb-item';
+      if (idx === state.currentSession.activePhotoIndex) wrap.classList.add('is-active');
+
+      const img = document.createElement('img');
+      img.src = photo.thumbnailUrl || photo.imageUrl;
+      img.alt = `写真 ${idx + 1}`;
+      img.addEventListener('click', () => {
+        state.currentSession.activePhotoIndex = idx;
+        renderPhotoAndActions();
+      });
+
+      const removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.className = 'photo-thumb-remove';
+      removeBtn.setAttribute('aria-label', `写真 ${idx + 1} を削除`);
+      removeBtn.textContent = '×';
+      removeBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        state.currentSession.photos.splice(idx, 1);
+        state.currentSession.isSaved = false;
+        if (state.currentSession.activePhotoIndex >= state.currentSession.photos.length) {
+          state.currentSession.activePhotoIndex = Math.max(0, state.currentSession.photos.length - 1);
+        }
+        renderPhotoAndActions();
+        if (state.currentSession.dishes.length > 0) {
+          scheduleAutoSave(0);
+        }
+      });
+
+      wrap.append(img, removeBtn);
+      els.photoThumbsStrip.appendChild(wrap);
+    });
+  } else {
+    els.photoThumbsStrip.hidden = true;
+    els.photoThumbsStrip.innerHTML = '';
+  }
 
   if (state.currentSession.mealTitle) {
     els.photoMealTitle.hidden = false;
@@ -1003,25 +1157,8 @@ function renderPhotoAndActions() {
     els.photoMealTitle.textContent = '';
   }
 
-  const activeSlotObj = MEAL_SLOTS.find((s) => s.id === state.activeMealType) || MEAL_SLOTS[1];
-  const existingEntry = getTodayLog()[state.activeMealType];
-  const hasDishes = state.currentSession.dishes.length > 0;
-
-  // One filled primary button per view
-  els.saveActionsStack.hidden = !(hasDishes || existingEntry);
-  els.btnSaveMeal.hidden = !hasDishes;
-  els.btnDeleteMeal.hidden = !existingEntry;
-
-  if (hasDishes) {
-    els.btnSaveMealText.textContent = existingEntry
-      ? `${activeSlotObj.label}の記録を更新する`
-      : `${activeSlotObj.label}に記録する`;
-    els.btnTriggerCamera.classList.remove('btn-primary');
-    els.btnTriggerCamera.classList.add('btn-secondary');
-  } else {
-    els.btnTriggerCamera.classList.remove('btn-secondary');
-    els.btnTriggerCamera.classList.add('btn-primary');
-  }
+  els.btnTriggerCamera.textContent = photos.length > 0 ? '写真を追加' : '写真を撮る';
+  renderSaveFooter();
 }
 
 function renderDishesList() {
@@ -1038,7 +1175,7 @@ function renderDishesList() {
   els.dishList.innerHTML = '';
   if (dishes.length === 0) {
     els.dishList.innerHTML =
-      '<p class="dish-empty">写真を撮るか、下の検索欄から料理を追加してください。</p>';
+      '<p class="dish-empty">写真を撮るか、バーコード・下の検索欄から料理を追加してください。</p>';
     return;
   }
 
@@ -1085,6 +1222,7 @@ function renderDishesList() {
         state.currentSession.customAiAdvice = null;
         state.currentSession.isSaved = false;
         renderAll();
+        scheduleAutoSave(350);
       });
       portionGroup.appendChild(btn);
     }
@@ -1101,6 +1239,11 @@ function renderDishesList() {
       state.currentSession.customAiAdvice = null;
       state.currentSession.isSaved = false;
       renderAll();
+      if (state.currentSession.dishes.length > 0) {
+        scheduleAutoSave(0);
+      } else {
+        cancelPendingAutoSave();
+      }
     });
 
     controls.append(portionGroup, delBtn);
@@ -1168,6 +1311,7 @@ function renderAnalysisAndCharts() {
           state.currentSession.customAiAdvice = null;
           state.currentSession.isSaved = false;
           renderAll();
+          scheduleAutoSave(0);
           showToast(`「${added.name}」を追加しました`);
         }
       });
@@ -1265,7 +1409,7 @@ function prepareImageFile(file) {
         };
 
         const full = renderToCanvas(1024, 0.84);
-        const thumb = renderToCanvas(420, 0.72);
+        const thumb = renderToCanvas(360, 0.68);
 
         const sampleData = full.ctx.getImageData(0, 0, full.width, full.height).data;
         let greenPx = 0;
@@ -1300,86 +1444,159 @@ function prepareImageFile(file) {
   });
 }
 
-async function handlePhotoUpload(file) {
-  if (!file || !auth.currentUser || state.authPhase !== 'approved') return;
+async function handlePhotoFiles(fileList) {
+  const files = Array.from(fileList || []).filter(Boolean);
+  if (files.length === 0 || !auth.currentUser || state.authPhase !== 'approved') return;
 
-  const prevSession = structuredClone(state.currentSession);
+  const remainingSlots = MAX_PHOTOS_PER_MEAL - state.currentSession.photos.length;
+  if (remainingSlots <= 0) {
+    showToast(`写真は1食につき最大${MAX_PHOTOS_PER_MEAL}枚までです`);
+    return;
+  }
+  const targetFiles = files.slice(0, remainingSlots);
+  if (files.length > remainingSlots) {
+    showToast(`上限（${MAX_PHOTOS_PER_MEAL}枚）に合わせて${targetFiles.length}枚を解析します`);
+  }
+
+  const slotObj = MEAL_SLOTS.find((s) => s.id === state.activeMealType) || MEAL_SLOTS[1];
+  let addedPhotos = 0;
+  let addedDishCount = 0;
+  let sawFallback = false;
+  let sawRateLimit = false;
+  let lastTitle = '';
+
   try {
-    const prepared = await prepareImageFile(file);
-    els.mealPhotoImg.src = prepared.dataUrl;
     els.scanOverlay.hidden = false;
+    const isOnline = navigator.onLine;
+    const idToken = isOnline ? await auth.currentUser.getIdToken().catch(() => null) : null;
 
-    const slotObj = MEAL_SLOTS.find((s) => s.id === state.activeMealType) || MEAL_SLOTS[1];
-    const fallbackParams = {
-      fileName: file.name || '',
-      colorHint: prepared.colorHint,
-      mealType: state.activeMealType
-    };
+    for (let idx = 0; idx < targetFiles.length; idx++) {
+      const file = targetFiles[idx];
+      els.scanOverlayLabel.textContent =
+        targetFiles.length > 1
+          ? `写真を解析しています… (${idx + 1}/${targetFiles.length})`
+          : '写真を解析しています…';
 
-    const idToken = await auth.currentUser.getIdToken();
-    const res = await fetch('/api/analyze', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${idToken}`
-      },
-      body: JSON.stringify({
-        imageBase64: prepared.base64,
-        mimeType: prepared.mimeType,
+      const prepared = await prepareImageFile(file);
+      els.mealPhotoImg.src = prepared.dataUrl;
+
+      const fallbackParams = {
         fileName: file.name || '',
         colorHint: prepared.colorHint,
-        mealType: slotObj.label,
-        profile: state.profile
-      })
-    });
+        mealType: state.activeMealType
+      };
 
-    if (res.status === 401 || res.status === 403) {
-      state.currentSession = prevSession;
+      let result = null;
+      if (isOnline && idToken) {
+        try {
+          const res = await fetch('/api/analyze', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`
+            },
+            body: JSON.stringify({
+              imageBase64: prepared.base64,
+              mimeType: prepared.mimeType,
+              fileName: file.name || '',
+              colorHint: prepared.colorHint,
+              mealType: slotObj.label,
+              profile: state.profile
+            })
+          });
+
+          if (res.status === 401 || res.status === 403) {
+            const errData = await res.json().catch(() => ({}));
+            showToast(errData.error || '利用許可が必要です');
+            break;
+          }
+          result = res.ok ? await res.json() : buildSmartDemoFallback(fallbackParams);
+        } catch {
+          result = buildSmartDemoFallback(fallbackParams);
+        }
+      } else {
+        result = buildSmartDemoFallback(fallbackParams);
+      }
+      const isMulti = state.currentSession.photos.length > 0 || state.currentSession.dishes.length > 0;
+
+      state.currentSession.photos.push({
+        id: `photo_${Date.now()}_${idx}`,
+        imageUrl: prepared.dataUrl,
+        thumbnailUrl: prepared.thumbnailUrl
+      });
+      state.currentSession.activePhotoIndex = state.currentSession.photos.length - 1;
+      state.currentSession.isSaved = false;
+
+      const newDishes = (result.dishes || []).map((d, dIdx) => ({
+        ...d,
+        instanceId: `${d.instanceId || 'dish'}_${Date.now()}_${idx}_${dIdx}`
+      }));
+      state.currentSession.dishes.push(...newDishes);
+      addedPhotos++;
+      addedDishCount += newDishes.length;
+
+      const newTitle = (result.mealTitle || '').trim();
+      if (newTitle) {
+        lastTitle = newTitle;
+        if (!state.currentSession.mealTitle) {
+          state.currentSession.mealTitle = newTitle.slice(0, 120);
+        } else if (!state.currentSession.mealTitle.includes(newTitle)) {
+          state.currentSession.mealTitle = `${state.currentSession.mealTitle}、${newTitle}`.slice(
+            0,
+            120
+          );
+        }
+      }
+
+      if (result.mode !== 'ai') {
+        sawFallback = true;
+        if (result.visionErrorStatus === 429) sawRateLimit = true;
+      }
+      state.currentSession.isFallback = state.currentSession.isFallback || result.mode !== 'ai';
+      state.currentSession.customAiAdvice =
+        !isMulti && targetFiles.length === 1 ? result.customAiAdvice || null : null;
+    }
+
+    if (addedPhotos > 0) {
+      if (state.activeScope === 'daily') {
+        state.activeScope = 'meal';
+        syncUrlState();
+      }
       renderAll();
-      const errData = await res.json().catch(() => ({}));
-      showToast(errData.error || '利用許可が必要です');
-      return;
-    }
+      scheduleAutoSave(0);
 
-    const result = res.ok ? await res.json() : buildSmartDemoFallback(fallbackParams);
-
-    state.currentSession.imageUrl = prepared.dataUrl;
-    state.currentSession.thumbnailUrl = prepared.thumbnailUrl;
-    state.currentSession.hasPhoto = true;
-    state.currentSession.isSaved = false;
-    state.currentSession.mealTitle = result.mealTitle || '食事の写真';
-    state.currentSession.isFallback = result.mode !== 'ai';
-    state.currentSession.dishes = result.dishes || [];
-    state.currentSession.customAiAdvice = result.customAiAdvice || null;
-    if (state.activeScope === 'daily') {
-      state.activeScope = 'meal';
-      syncUrlState();
-    }
-
-    renderAll();
-
-    if (result.mode === 'ai') {
-      showToast(`「${state.currentSession.mealTitle}」を認識しました`);
-    } else if (result.visionErrorStatus === 429) {
-      showToast('AI解析が混み合っているため簡易推定で表示しました。メニューを調整できます');
+      if (!navigator.onLine) {
+        showToast('オフラインのため簡易推定で追加し、ローカルに保存しました');
+      } else if (sawRateLimit) {
+        showToast('AI解析が混み合っているため簡易推定で追加しました。メニューを調整できます');
+      } else if (sawFallback) {
+        showToast('簡易推定でメニューを追加しました。必要に応じて調整してください');
+      } else if (addedPhotos > 1) {
+        showToast(`写真${addedPhotos}枚から${addedDishCount}品を追加し、自動保存しました`);
+      } else {
+        showToast(`「${lastTitle || '食事'}」を追加し、自動保存しました`);
+      }
     } else {
-      showToast('簡易推定でメニューを表示しました。必要に応じて調整してください');
+      renderAll();
     }
   } catch (err) {
     console.error(err);
-    state.currentSession = prevSession;
     renderAll();
     showToast('写真の解析に失敗しました。別の写真でお試しください');
   } finally {
     els.scanOverlay.hidden = true;
+    els.scanOverlayLabel.textContent = '写真を解析しています…';
   }
 }
 
 // ==========================================================================
-// Save / Delete Meal Log & Profile Goal Settings
+// Auto-Save / Delete Meal Log & Profile Goal Settings
 // ==========================================================================
 
 let isSavingMeal = false;
+let autoSaveTimer = null;
+let pendingSaveContext = null;
+let queuedSaveContext = null;
 
 function clampNumber(val, min, max) {
   const n = Number(val);
@@ -1387,43 +1604,110 @@ function clampNumber(val, min, max) {
   return Math.max(min, Math.min(max, n));
 }
 
-els.btnSaveMeal.addEventListener('click', async () => {
-  if (isSavingMeal) return;
-  if (state.currentSession.dishes.length === 0) {
-    showToast('記録する料理を1品以上追加してください');
+function captureCurrentSaveContext() {
+  return {
+    dateKey: state.todayKey,
+    mealType: state.activeMealType,
+    profile: structuredClone(state.profile),
+    session: {
+      mealTitle: state.currentSession.mealTitle,
+      photos: (state.currentSession.photos || []).map((p) => ({
+        imageUrl: p.imageUrl,
+        thumbnailUrl: p.thumbnailUrl
+      })),
+      dishes: structuredClone(state.currentSession.dishes || [])
+    }
+  };
+}
+
+function cancelPendingAutoSave() {
+  if (autoSaveTimer) {
+    clearTimeout(autoSaveTimer);
+    autoSaveTimer = null;
+  }
+  pendingSaveContext = null;
+}
+
+function flushPendingAutoSave() {
+  if (!autoSaveTimer || !pendingSaveContext) return;
+  const ctx = pendingSaveContext;
+  cancelPendingAutoSave();
+  saveMealContext(ctx);
+}
+
+function scheduleAutoSave(delayMs = 0) {
+  if (!auth.currentUser || state.authPhase !== 'approved') return;
+  if (state.currentSession.dishes.length === 0) return;
+
+  cancelPendingAutoSave();
+  const ctx = captureCurrentSaveContext();
+  pendingSaveContext = ctx;
+  state.saveState = 'saving';
+  renderSaveFooter();
+
+  if (delayMs <= 0) {
+    pendingSaveContext = null;
+    saveMealContext(ctx);
     return;
   }
+
+  autoSaveTimer = setTimeout(() => {
+    autoSaveTimer = null;
+    const toSave = pendingSaveContext;
+    pendingSaveContext = null;
+    if (toSave) saveMealContext(toSave);
+  }, delayMs);
+}
+
+async function saveMealContext(ctx) {
   const user = auth.currentUser;
   if (!user || state.authPhase !== 'approved') return;
+  if (!ctx?.session?.dishes || ctx.session.dishes.length === 0) return;
 
-  const dishesJson = JSON.stringify(state.currentSession.dishes);
-  if (dishesJson.length > 50000) {
-    showToast('料理数が多すぎます。少し減らしてから記録してください');
+  if (isSavingMeal) {
+    queuedSaveContext = ctx;
     return;
   }
 
-  const slotObj = MEAL_SLOTS.find((s) => s.id === state.activeMealType) || MEAL_SLOTS[1];
-  const docId = `${user.uid}_${state.todayKey}_${state.activeMealType}`;
-  const logPath = `mealLogs/${docId}`;
-  const existing = getTodayLog()[state.activeMealType];
+  const dishesJson = JSON.stringify(ctx.session.dishes);
+  if (dishesJson.length > 50000) {
+    state.saveState = 'error';
+    renderSaveFooter();
+    showToast('料理数が多すぎます。少し減らしてください');
+    return;
+  }
 
-  const totals = sumNutrients(state.currentSession.dishes);
-  const mealTargets = computeTargets(state.profile, 'meal', state.activeMealType);
+  const slotObj = MEAL_SLOTS.find((s) => s.id === ctx.mealType) || MEAL_SLOTS[1];
+  const docId = `${user.uid}_${ctx.dateKey}_${ctx.mealType}`;
+  const logPath = `mealLogs/${docId}`;
+  const alreadyExists =
+    Boolean(state.logsByDate[ctx.dateKey]?.[ctx.mealType]) || knownSavedDocIds.has(docId);
+
+  const totals = sumNutrients(ctx.session.dishes);
+  const mealTargets = computeTargets(ctx.profile, 'meal', ctx.mealType);
   const mealEval = evaluateNutrition(totals, mealTargets, {
     scope: 'meal',
-    goal: state.profile.goal
+    goal: ctx.profile.goal
   });
 
-  const safeTitle = (
-    (state.currentSession.mealTitle || '').trim() || `${slotObj.label}の記録`
-  ).slice(0, 120);
-  const rawThumb =
-    state.currentSession.thumbnailUrl || state.currentSession.imageUrl || PHOTO_PLACEHOLDER;
-  const safeThumb = rawThumb.length <= 350000 ? rawThumb : PHOTO_PLACEHOLDER;
+  const safeTitle = ((ctx.session.mealTitle || '').trim() || `${slotObj.label}の記録`).slice(0, 120);
+
+  const thumbUrls = [];
+  let thumbBytes = 2;
+  for (const p of ctx.session.photos || []) {
+    const candidate = p.thumbnailUrl || p.imageUrl || '';
+    if (!isSafeImageSrc(candidate) || candidate === PHOTO_PLACEHOLDER) continue;
+    if (thumbBytes + candidate.length + 4 > 340000) break;
+    thumbUrls.push(candidate);
+    thumbBytes += candidate.length + 4;
+  }
+  const safeThumb = thumbUrls[0] || PHOTO_PLACEHOLDER;
+  const photosJson = JSON.stringify(thumbUrls);
 
   const mutableFields = {
     mealTitle: safeTitle,
     imageUrl: safeThumb,
+    photosJson,
     dishesJson,
     totalCalories: clampNumber(Math.round(totals.calories), 0, 10000),
     totalProtein: clampNumber(Number(totals.protein.toFixed(1)), 0, 1000),
@@ -1434,41 +1718,62 @@ els.btnSaveMeal.addEventListener('click', async () => {
   };
 
   isSavingMeal = true;
-  els.btnSaveMeal.disabled = true;
+  if (state.todayKey === ctx.dateKey && state.activeMealType === ctx.mealType) {
+    state.saveState = 'saving';
+    renderSaveFooter();
+  }
+
   try {
     const logRef = doc(db, 'mealLogs', docId);
-    if (existing) {
+    if (alreadyExists) {
       await updateDoc(logRef, mutableFields);
     } else {
       await setDoc(logRef, {
         ownerId: user.uid,
-        dateKey: state.todayKey,
-        mealType: state.activeMealType,
+        dateKey: ctx.dateKey,
+        mealType: ctx.mealType,
         ...mutableFields,
         createdAt: serverTimestamp()
       });
+      knownSavedDocIds.add(docId);
     }
-    state.currentSession.isSaved = true;
-    const savedDayLabel =
-      state.todayKey === getTodayKey() ? '今日' : formatShortDateLabel(state.todayKey);
-    showToast(`${savedDayLabel}の${slotObj.label}を記録しました`);
+    if (state.todayKey === ctx.dateKey && state.activeMealType === ctx.mealType) {
+      state.currentSession.isSaved = true;
+      state.saveState = 'saved';
+      renderSaveFooter();
+    }
   } catch (err) {
-    showToast('記録に失敗しました。通信状況を確認してもう一度お試しください');
-    handleFirestoreError(err, existing ? OperationType.UPDATE : OperationType.CREATE, logPath);
+    if (state.todayKey === ctx.dateKey && state.activeMealType === ctx.mealType) {
+      state.saveState = 'error';
+      renderSaveFooter();
+    }
+    showToast('自動保存に失敗しました。「再試行」を押してください');
+    handleFirestoreError(err, alreadyExists ? OperationType.UPDATE : OperationType.CREATE, logPath);
   } finally {
     isSavingMeal = false;
-    els.btnSaveMeal.disabled = false;
+    if (queuedSaveContext) {
+      const next = queuedSaveContext;
+      queuedSaveContext = null;
+      saveMealContext(next);
+    }
   }
+}
+
+els.btnRetrySave.addEventListener('click', () => {
+  scheduleAutoSave(0);
 });
 
 els.btnDeleteMeal.addEventListener('click', async () => {
   const user = auth.currentUser;
   if (!user || state.authPhase !== 'approved') return;
+  cancelPendingAutoSave();
   const slotObj = MEAL_SLOTS.find((s) => s.id === state.activeMealType) || MEAL_SLOTS[1];
   const docId = `${user.uid}_${state.todayKey}_${state.activeMealType}`;
   try {
     await deleteDoc(doc(db, 'mealLogs', docId));
+    knownSavedDocIds.delete(docId);
     state.currentSession = createEmptySession();
+    state.saveState = 'idle';
     renderAll();
     showToast(`${slotObj.label}の記録を削除しました`);
   } catch (err) {
@@ -1661,7 +1966,7 @@ els.btnSnapPhoto.addEventListener('click', () => {
     (blob) => {
       if (blob) {
         const file = new File([blob], `camera-meal-${Date.now()}.jpg`, { type: 'image/jpeg' });
-        handlePhotoUpload(file);
+        handlePhotoFiles([file]);
       }
     },
     'image/jpeg',
@@ -1670,15 +1975,216 @@ els.btnSnapPhoto.addEventListener('click', () => {
 });
 
 els.fileInputGallery.addEventListener('change', (e) => {
-  const file = e.target.files?.[0];
-  if (file) handlePhotoUpload(file);
+  const files = e.target.files;
+  if (files && files.length > 0) handlePhotoFiles(files);
   e.target.value = '';
 });
 
 els.fileInputCamera.addEventListener('change', (e) => {
-  const file = e.target.files?.[0];
-  if (file) handlePhotoUpload(file);
+  const files = e.target.files;
+  if (files && files.length > 0) handlePhotoFiles(files);
   e.target.value = '';
+});
+
+// ==========================================================================
+// Barcode Scanner (Native BarcodeDetector + ZXing fallback for iOS Safari)
+// ==========================================================================
+
+let barcodeStream = null;
+let barcodeZxingControls = null;
+let barcodeDetectTimer = null;
+let isLookingUpBarcode = false;
+
+function stopBarcodeCamera() {
+  if (barcodeDetectTimer) {
+    clearInterval(barcodeDetectTimer);
+    barcodeDetectTimer = null;
+  }
+  if (barcodeZxingControls) {
+    try {
+      barcodeZxingControls.stop();
+    } catch {
+      /* ignore */
+    }
+    barcodeZxingControls = null;
+  }
+  if (barcodeStream) {
+    barcodeStream.getTracks().forEach((t) => t.stop());
+    barcodeStream = null;
+  }
+  els.barcodeVideo.srcObject = null;
+}
+
+function closeBarcodeModal() {
+  stopBarcodeCamera();
+  isLookingUpBarcode = false;
+  els.barcodeModal.hidden = true;
+}
+
+async function lookupBarcode(rawCode) {
+  const code = String(rawCode || '').replace(/[^\d]/g, '');
+  if (!/^\d{8,14}$/.test(code)) {
+    showToast('バーコード番号（8〜14桁の数字）を入力してください');
+    return;
+  }
+  if (!auth.currentUser || state.authPhase !== 'approved' || isLookingUpBarcode) return;
+
+  isLookingUpBarcode = true;
+  stopBarcodeCamera();
+  els.barcodeManualInput.value = code;
+  els.barcodeNotfoundBox.hidden = true;
+  els.barcodeStatus.textContent = `商品情報を検索しています… (${code})`;
+  els.btnBarcodeSearch.disabled = true;
+
+  try {
+    const idToken = await auth.currentUser.getIdToken();
+    const res = await fetch('/api/barcode', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`
+      },
+      body: JSON.stringify({ barcode: code })
+    });
+
+    if (res.status === 401 || res.status === 403) {
+      const errData = await res.json().catch(() => ({}));
+      showToast(errData.error || '利用許可が必要です');
+      closeBarcodeModal();
+      return;
+    }
+
+    const data = await res.json().catch(() => ({ found: false }));
+    if (res.ok && data.found && data.dish) {
+      state.currentSession.dishes.push(data.dish);
+      state.currentSession.isSaved = false;
+      state.currentSession.customAiAdvice = null;
+      if (!state.currentSession.mealTitle) {
+        state.currentSession.mealTitle = data.dish.name.slice(0, 120);
+      } else if (!state.currentSession.mealTitle.includes(data.dish.name)) {
+        state.currentSession.mealTitle = `${state.currentSession.mealTitle}、${data.dish.name}`.slice(
+          0,
+          120
+        );
+      }
+      if (state.activeScope === 'daily') {
+        state.activeScope = 'meal';
+        syncUrlState();
+      }
+      closeBarcodeModal();
+      renderAll();
+      scheduleAutoSave(0);
+      const kcal = Math.round(data.dish.baseNutrients?.calories || 0);
+      const note = data.estimated ? '（栄養価推定）' : '';
+      showToast(`「${data.dish.name}」を追加し、自動保存しました（${kcal} kcal）${note}`);
+      return;
+    }
+
+    els.barcodeStatus.textContent = '別のバーコードを入力するか、成分表示を撮影してください';
+    els.barcodeNotfoundMsg.textContent = `バーコード（${code}）の商品データが見つかりませんでした。パッケージの栄養成分表示を撮影するとAIが読み取れます。`;
+    els.barcodeNotfoundBox.hidden = false;
+  } catch (err) {
+    console.error('Barcode lookup error:', err);
+    els.barcodeStatus.textContent = '検索に失敗しました。通信状況を確認して再度お試しください';
+  } finally {
+    isLookingUpBarcode = false;
+    els.btnBarcodeSearch.disabled = false;
+  }
+}
+
+async function openBarcodeModal() {
+  if (!auth.currentUser || state.authPhase !== 'approved') return;
+
+  els.barcodeModal.hidden = false;
+  els.barcodeNotfoundBox.hidden = true;
+  els.barcodeManualInput.value = '';
+  els.barcodeStatus.textContent = 'カメラを起動しています…';
+  els.barcodeVideoWrap.hidden = false;
+  isLookingUpBarcode = false;
+
+  if (!navigator.mediaDevices?.getUserMedia) {
+    els.barcodeVideoWrap.hidden = true;
+    els.barcodeStatus.textContent = 'カメラが使えないため、下の欄から番号を入力してください';
+    return;
+  }
+
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: {
+        facingMode: { ideal: 'environment' },
+        width: { ideal: 1280 },
+        height: { ideal: 720 }
+      },
+      audio: false
+    });
+    if (els.barcodeModal.hidden) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    barcodeStream = stream;
+    els.barcodeVideo.srcObject = stream;
+    await els.barcodeVideo.play().catch(() => {});
+    els.barcodeStatus.textContent = 'バーコードを枠内に映してください';
+
+    // Prefer native BarcodeDetector when available (Chrome/Android), fall back to ZXing (iOS Safari)
+    if (typeof window.BarcodeDetector === 'function') {
+      try {
+        const detector = new window.BarcodeDetector({
+          formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e']
+        });
+        barcodeDetectTimer = setInterval(async () => {
+          if (isLookingUpBarcode || els.barcodeModal.hidden || els.barcodeVideo.readyState < 2) {
+            return;
+          }
+          try {
+            const barcodes = await detector.detect(els.barcodeVideo);
+            const hit = barcodes.find((b) => /^\d{8,14}$/.test(b.rawValue || ''));
+            if (hit) {
+              lookupBarcode(hit.rawValue);
+            }
+          } catch {
+            /* ignore single-frame detection errors */
+          }
+        }, 180);
+        return;
+      } catch {
+        /* fall through to ZXing */
+      }
+    }
+
+    const hints = new Map();
+    hints.set(DecodeHintType.POSSIBLE_FORMATS, [
+      BarcodeFormat.EAN_13,
+      BarcodeFormat.EAN_8,
+      BarcodeFormat.UPC_A,
+      BarcodeFormat.UPC_E
+    ]);
+    const reader = new BrowserMultiFormatReader(hints, { delayBetweenScanAttempts: 180 });
+    barcodeZxingControls = await reader.decodeFromStream(stream, els.barcodeVideo, (result) => {
+      if (!result || isLookingUpBarcode || els.barcodeModal.hidden) return;
+      const text = result.getText ? result.getText() : String(result);
+      if (/^\d{8,14}$/.test(text)) {
+        lookupBarcode(text);
+      }
+    });
+  } catch (err) {
+    console.error('Barcode camera error:', err);
+    stopBarcodeCamera();
+    els.barcodeVideoWrap.hidden = true;
+    els.barcodeStatus.textContent =
+      'カメラを起動できませんでした。番号を手入力するか、成分表示を撮影してください';
+  }
+}
+
+els.btnTriggerBarcode.addEventListener('click', openBarcodeModal);
+els.btnCloseBarcode.addEventListener('click', closeBarcodeModal);
+els.barcodeManualForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  lookupBarcode(els.barcodeManualInput.value);
+});
+els.btnBarcodePhotoLabel.addEventListener('click', () => {
+  closeBarcodeModal();
+  openCameraModal();
 });
 
 function updateSearchDropdown(queryText) {
@@ -1718,6 +2224,7 @@ function updateSearchDropdown(queryText) {
         els.dishSearchInput.value = '';
         els.searchResultsDropdown.hidden = true;
         renderAll();
+        scheduleAutoSave(0);
         showToast(`「${added.name}」を追加しました`);
       }
     });
@@ -1761,20 +2268,54 @@ els.datePicker.addEventListener('change', () => {
   if (els.datePicker.value) changeViewDate(els.datePicker.value);
 });
 
-[els.goalModal, els.membersModal, els.cameraModal].forEach((backdrop) => {
+[els.goalModal, els.membersModal, els.cameraModal, els.barcodeModal].forEach((backdrop) => {
   backdrop.addEventListener('click', (e) => {
     if (e.target !== backdrop) return;
     if (backdrop === els.cameraModal) {
       closeCameraModal();
+    } else if (backdrop === els.barcodeModal) {
+      closeBarcodeModal();
     } else {
       backdrop.hidden = true;
     }
   });
 });
 
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if (!els.barcodeModal.hidden) closeBarcodeModal();
+  if (!els.cameraModal.hidden) closeCameraModal();
+  if (!els.goalModal.hidden) els.goalModal.hidden = true;
+  if (!els.membersModal.hidden) els.membersModal.hidden = true;
+});
+
+function updateConnectivityUI() {
+  els.offlineBadge.hidden = navigator.onLine;
+  if (state.authPhase === 'approved') {
+    renderSaveFooter();
+  }
+}
+
+window.addEventListener('online', () => {
+  updateConnectivityUI();
+  showToast('オンラインに復帰しました。記録を同期します');
+});
+window.addEventListener('offline', () => {
+  updateConnectivityUI();
+  showToast('オフラインです（閲覧・手動追加・自動保存はそのまま使えます）');
+});
+
 async function initApp() {
   updateStandaloneBrowserLink(false);
+  updateConnectivityUI();
   renderViewShell();
+
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/sw.js').catch((err) => {
+      console.warn('Service Worker registration failed:', err);
+    });
+  }
+
   try {
     const res = await fetch('/api/status');
     if (res.ok) {

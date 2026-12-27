@@ -1,8 +1,10 @@
 {
+  "id": "/",
   "name": "スプーン",
   "short_name": "スプーン",
-  "description": "食事の写真から14種類の栄養バランスを分析し、管理栄養士みのりがアドバイスする食事記録アプリ",
+  "description": "食事の写真やバーコードから14種類の栄養バランスを分析し、アドバイスする食事記録アプリ",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
   "background_color": "#f7f7f4",
   "theme_color": "#1f6f4a",
@@ -11,12 +13,14 @@
     {
       "src": "/assets/app-icon-192.png",
       "sizes": "192x192",
-      "type": "image/png"
+      "type": "image/png",
+      "purpose": "any maskable"
     },
     {
       "src": "/assets/app-icon-512.png",
       "sizes": "512x512",
-      "type": "image/png"
+      "type": "image/png",
+      "purpose": "any maskable"
     }
   ]
 }

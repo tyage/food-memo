@@ -24,6 +24,7 @@
       <div class="brand-wrap">
         <img class="brand-icon" src="/assets/app-icon.svg" alt="" width="24" height="24" />
         <h1 class="brand-title">スプーン</h1>
+        <span id="offline-badge" class="exception-badge is-warning" hidden>オフライン</span>
       </div>
 
       <div class="header-controls">
@@ -122,18 +123,21 @@
             <div id="photo-dropzone" class="photo-stage">
               <img id="meal-photo-img" class="photo-preview-img" src="/assets/photo-placeholder.svg" alt="食事の写真" />
               <div id="scan-overlay" class="scan-overlay" hidden>
-                <span class="scan-label">写真を解析しています…</span>
+                <span id="scan-overlay-label" class="scan-label">写真を解析しています…</span>
               </div>
             </div>
 
+            <div id="photo-thumbs-strip" class="photo-thumbs-strip" aria-label="追加した写真一覧" hidden></div>
+
             <p id="photo-meal-title" class="photo-title" hidden></p>
 
-            <input id="file-input-gallery" type="file" accept="image/*" hidden />
+            <input id="file-input-gallery" type="file" accept="image/*" multiple hidden />
             <input id="file-input-camera" type="file" accept="image/*" capture="environment" hidden />
 
-            <div class="action-row">
+            <div class="action-row action-row-3">
               <button id="btn-trigger-camera" type="button" class="btn btn-primary">写真を撮る</button>
               <button id="btn-trigger-upload" type="button" class="btn btn-secondary">写真を選ぶ</button>
+              <button id="btn-trigger-barcode" type="button" class="btn btn-secondary">バーコード</button>
             </div>
           </div>
 
@@ -157,13 +161,14 @@
               <div id="search-results-dropdown" class="search-results-dropdown" hidden></div>
             </div>
 
-            <div id="save-actions-stack" class="save-actions-stack" hidden>
-              <button id="btn-save-meal" type="button" class="btn btn-primary btn-full">
-                <span id="btn-save-meal-text">昼食に記録する</span>
-              </button>
-              <button id="btn-delete-meal" type="button" class="btn-text btn-danger-text" hidden>
-                この記録を削除する
-              </button>
+            <div id="save-actions-stack" class="save-footer-row" hidden>
+              <span id="save-status-text" class="save-status-text"></span>
+              <div class="save-footer-actions">
+                <button id="btn-retry-save" type="button" class="btn-text" hidden>再試行</button>
+                <button id="btn-delete-meal" type="button" class="btn-text btn-danger-text" hidden>
+                  この記録を削除する
+                </button>
+              </div>
             </div>
           </div>
         </section>
@@ -361,6 +366,47 @@
           <button id="btn-snap-photo" type="button" class="btn btn-primary">撮影する</button>
           <button id="btn-fallback-file" type="button" class="btn btn-secondary">ファイルから選ぶ</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Barcode Scanner Modal -->
+  <div id="barcode-modal" class="modal-backdrop" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="barcode-modal-title">
+      <div class="modal-header">
+        <h2 id="barcode-modal-title" class="block-title">バーコード読み取り</h2>
+        <button id="btn-close-barcode" type="button" class="icon-btn" aria-label="閉じる">×</button>
+      </div>
+      <div class="modal-body">
+        <div id="barcode-video-wrap" class="barcode-video-box">
+          <video id="barcode-video" autoplay playsinline muted></video>
+          <div class="barcode-guide" aria-hidden="true"></div>
+        </div>
+        <p id="barcode-status" class="barcode-status">バーコードを枠内に映してください</p>
+
+        <div id="barcode-notfound-box" class="barcode-notfound" hidden>
+          <p id="barcode-notfound-msg" class="barcode-notfound-msg"></p>
+          <button id="btn-barcode-photo-label" type="button" class="btn btn-primary btn-full">
+            成分表示・パッケージを撮る
+          </button>
+        </div>
+
+        <form id="barcode-manual-form" class="barcode-manual-form">
+          <div class="form-field">
+            <label for="barcode-manual-input" class="form-label">番号を手入力</label>
+            <div class="inline-form-row">
+              <input
+                id="barcode-manual-input"
+                type="text"
+                inputmode="numeric"
+                pattern="[0-9]*"
+                class="text-input tabular"
+                placeholder="4902105003374"
+              />
+              <button id="btn-barcode-search" type="submit" class="btn btn-secondary">検索</button>
+            </div>
+          </div>
+        </form>
       </div>
     </div>
   </div>

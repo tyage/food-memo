@@ -260,8 +260,9 @@ async function analyzeWithGemini({ imageBase64, mimeType, mealType, profile }) {
 
   const goalInfo = GOAL_PRESETS[profile?.goal] || GOAL_PRESETS.lose;
   const prompt = `あなたは日本の食事管理アプリのAI管理栄養士「みのり」です。
-添付された食事の写真を注意深く観察し、写っているすべての料理・小鉢・付け合わせ・飲み物を特定して、日本食品標準成分表ベースで現実的な分量と14項目の栄養価を推定してください。
+添付された写真を注意深く観察し、写っているすべての料理・小鉢・付け合わせ・飲み物を特定して、日本食品標準成分表ベースで現実的な分量と14項目の栄養価を推定してください。
 （例：焼き鳥なら本数や部位、添えられた枝豆やキャベツ、定食ならご飯・汁物・副菜まで漏れなく分解してください）
+もし市販食品のパッケージや「栄養成分表示」ラベルが写っている場合は、印字されているエネルギー・たんぱく質・脂質・炭水化物・糖質・食物繊維・食塩相当量などの数値を最優先で正確に読み取り、1食分（1個・1袋・1本分）として出力してください。
 ユーザーの目標コースは「${goalInfo.label}」（1日目標 ${profile?.targetCalories || goalInfo.defaultCalories} kcal）、食事区分は「${mealType || '昼食'}」です。
 
 必ず以下のJSON形式のみで出力してください（Markdownのコードブロック不要）:
@@ -382,6 +383,183 @@ async function analyzeWithGemini({ imageBase64, mimeType, mealType, profile }) {
   };
 }
 
+function nonNegNum(v) {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+async function estimateNamedProductWithGemini(name, unitLabel) {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) return null;
+
+  const prompt = `日本の市販食品「${name}」（内容量/目安: ${unitLabel || '1個'}）の標準的な1食分・1個分の14項目栄養価をJSONのみで推定してください（コードブロック不要）:
+{"calories":0,"protein":0,"fat":0,"carbs":0,"sugar":0,"fiber":0,"salt":0,"satFat":0,"calcium":0,"iron":0,"vitA":0,"vitB1":0,"vitB2":0,"vitC":0}`;
+
+  const requestBody = JSON.stringify({
+    contents: [{ parts: [{ text: prompt }] }],
+    generationConfig: { temperature: 0.1, responseMimeType: 'application/json' }
+  });
+
+  for (const modelName of [...new Set(DEFAULT_GEMINI_MODELS)]) {
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+          body: requestBody,
+          signal: AbortSignal.timeout(12000)
+        }
+      );
+      if (!res.ok) {
+        if (res.status !== 404 && res.status !== 503) break;
+        continue;
+      }
+      const result = await res.json();
+      const rawText = result?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+      const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
+      const parsed = JSON.parse(cleaned);
+      const out = {};
+      for (const def of NUTRIENT_DEFS) {
+        out[def.key] = nonNegNum(parsed?.[def.key]);
+      }
+      return out;
+    } catch {
+      break;
+    }
+  }
+  return null;
+}
+
+async function lookupBarcodeProduct(barcode) {
+  const fields =
+    'product_name,product_name_ja,brands,quantity,serving_size,serving_quantity,product_quantity,nutriments';
+  const url = `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(
+    barcode
+  )}.json?fields=${fields}`;
+
+  let data = null;
+  try {
+    const res = await fetch(url, {
+      headers: { 'User-Agent': 'SpoonMealApp/1.0 (+https://github.com/tyage/food-memo)' },
+      signal: AbortSignal.timeout(8000)
+    });
+    if (res.ok) {
+      data = await res.json();
+    }
+  } catch (err) {
+    console.error('Open Food Facts error:', err.message);
+  }
+
+  if (!data || data.status !== 1 || !data.product) {
+    return { found: false, barcode };
+  }
+
+  const p = data.product;
+  const rawName = (p.product_name_ja || p.product_name || '').trim();
+  const brand = (p.brands || '').split(',')[0].trim();
+  const name = rawName
+    ? brand && !rawName.toLowerCase().includes(brand.toLowerCase()) && brand.length <= 20
+      ? `${brand} ${rawName}`.slice(0, 80)
+      : rawName.slice(0, 80)
+    : `商品 (${barcode})`;
+
+  const n = p.nutriments || {};
+  const hasServing =
+    n['energy-kcal_serving'] != null ||
+    n.proteins_serving != null ||
+    n.carbohydrates_serving != null;
+
+  const qtyNum = Number(p.serving_quantity) || Number(p.product_quantity) || 0;
+  const scale = !hasServing && qtyNum > 0 && qtyNum <= 1500 ? qtyNum / 100 : 1;
+
+  const readVal = (key, mult = 1) => {
+    if (hasServing && n[`${key}_serving`] != null) {
+      return nonNegNum(n[`${key}_serving`]) * mult;
+    }
+    if (n[`${key}_100g`] != null) {
+      return nonNegNum(n[`${key}_100g`]) * scale * mult;
+    }
+    return 0;
+  };
+
+  let calories = readVal('energy-kcal', 1);
+  if (calories === 0) {
+    const kj = readVal('energy-kj', 1) || readVal('energy', 1);
+    if (kj > 0) calories = kj / 4.184;
+  }
+  const protein = readVal('proteins', 1);
+  const fat = readVal('fat', 1);
+  const carbs = readVal('carbohydrates', 1);
+  const fiber = readVal('fiber', 1);
+  const sugar =
+    n.sugars_serving != null || n.sugars_100g != null
+      ? readVal('sugars', 1)
+      : Math.max(0, carbs - fiber);
+  const salt =
+    n.salt_serving != null || n.salt_100g != null
+      ? readVal('salt', 1)
+      : readVal('sodium', 2.54);
+  const satFat = readVal('saturated-fat', 1);
+
+  let baseNutrients = {
+    calories: Math.round(calories),
+    protein: Number(protein.toFixed(1)),
+    fat: Number(fat.toFixed(1)),
+    carbs: Number(carbs.toFixed(1)),
+    sugar: Number(sugar.toFixed(1)),
+    fiber: Number(fiber.toFixed(1)),
+    salt: Number(salt.toFixed(2)),
+    satFat: Number(satFat.toFixed(2)),
+    calcium: Math.round(readVal('calcium', 1000)),
+    iron: Number(readVal('iron', 1000).toFixed(1)),
+    vitA: Math.round(readVal('vitamin-a', 1000000)),
+    vitB1: Number(readVal('vitamin-b1', 1000).toFixed(2)),
+    vitB2: Number(readVal('vitamin-b2', 1000).toFixed(2)),
+    vitC: Math.round(readVal('vitamin-c', 1000))
+  };
+
+  const unitLabel = String(
+    (hasServing && p.serving_size) || p.quantity || (scale === 1 ? '100gあたり' : `${qtyNum}g`)
+  )
+    .trim()
+    .slice(0, 40);
+
+  let estimated = false;
+  const zeroMacros =
+    baseNutrients.calories === 0 &&
+    baseNutrients.protein === 0 &&
+    baseNutrients.fat === 0 &&
+    baseNutrients.carbs === 0;
+  const isZeroCalDrink = /水|water|お茶|緑茶|麦茶|烏龍茶|紅茶|ブラックコーヒー/i.test(name);
+
+  if (zeroMacros && rawName && !isZeroCalDrink) {
+    const est = await estimateNamedProductWithGemini(name, unitLabel);
+    if (est) {
+      baseNutrients = est;
+      estimated = true;
+    }
+  }
+
+  return {
+    found: true,
+    barcode,
+    estimated,
+    source: estimated ? 'openfoodfacts+ai' : 'openfoodfacts',
+    dish: {
+      instanceId: `barcode_${barcode}_${Date.now()}`,
+      foodId: null,
+      barcode,
+      name,
+      category: '市販食品',
+      unitLabel,
+      ratio: 1.0,
+      confidence: 1.0,
+      baseNutrients
+    }
+  };
+}
+
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
@@ -445,6 +623,27 @@ const server = http.createServer(async (req, res) => {
       }
 
       return sendJson(res, 200, buildSmartDemoFallback({ fileName, colorHint, mealType }));
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/barcode') {
+      const token = extractBearerToken(req);
+      const authUser = await verifyFirebaseIdToken(token);
+      if (!authUser) {
+        return sendJson(res, 401, { error: 'ログインが必要です。' });
+      }
+      const access = await checkUserApproval(authUser);
+      if (!access.approved) {
+        return sendJson(res, 403, { error: '利用許可が必要です。管理者の承認をお待ちください。' });
+      }
+
+      const body = await readJsonBody(req, 64 * 1024);
+      const rawCode = String(body?.barcode || '').replace(/[^\d]/g, '');
+      if (!/^\d{8,14}$/.test(rawCode)) {
+        return sendJson(res, 400, { error: 'バーコード番号（8〜14桁の数字）を確認してください。' });
+      }
+
+      const lookupResult = await lookupBarcodeProduct(rawCode);
+      return sendJson(res, 200, lookupResult);
     }
 
     if (req.method === 'GET' && url.pathname.startsWith('/shared/')) {

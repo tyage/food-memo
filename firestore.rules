@@ -1,6 +1,8 @@
 rules_version = '2';
 
 // Assumed Data Model:
+// - Collection admins (ID: {emailKey}, lowercase Google email, server/CLI managed only) ->
+//   existence grants admin privileges; revoking admin requires deleting the document.
 // - Collection allowedUsers (ID: {emailKey}, lowercase Google email) -> fields:
 //   email: string (required, immutable, == emailKey, lowercase, size 3..254),
 //   status: string (required, enum 'approved' | 'revoked'),
@@ -25,6 +27,7 @@ rules_version = '2';
 //   mealType: string (required, immutable, enum 'breakfast' | 'lunch' | 'dinner' | 'snack'),
 //   mealTitle: string (required, size 1..120),
 //   imageUrl: string (required, size 1..350000, /assets/* or data:image/*),
+//   photosJson: string (optional, size 2..350000, JSON array of thumbnail URLs),
 //   dishesJson: string (required, size 2..50000),
 //   totalCalories: number (required, 0..10000),
 //   totalProtein: number (required, 0..1000),
@@ -69,7 +72,7 @@ service cloud.firestore {
       return isAdmin() || (
         hasVerifiedEmail()
         && exists(/databases/$(database)/documents/allowedUsers/$(authEmail()))
-        && get(/databases/$(database)/documents/allowedUsers/$(authEmail())).data.status == 'approved'
+        && get(/databases/$(database)/documents/allowedUsers/$(authEmail())).data.get('status', '') == 'approved'
       );
     }
 
@@ -143,13 +146,14 @@ service cloud.firestore {
         && url.size() <= 350000
         && (
           url == '/assets/photo-placeholder.svg'
-          || url.matches('^/assets/[A-Za-z0-9._-]+$')
-          || url.matches('^data:image/(jpeg|png|webp);base64,.*')
+          || (url.size() <= 128 && url.matches('^/assets/[A-Za-z0-9_-]+\\.[A-Za-z0-9]+$'))
+          || (url.size() > 23 && url[0:23] in ['data:image/jpeg;base64,', 'data:image/webp;base64,'])
+          || (url.size() > 22 && url[0:22] == 'data:image/png;base64,')
         );
     }
 
     function isValidMealLog(data) {
-      let fields = [
+      let requiredFields = [
         'ownerId',
         'dateKey',
         'mealType',
@@ -164,8 +168,24 @@ service cloud.firestore {
         'createdAt',
         'updatedAt'
       ];
-      return hasRequiredFields(data, fields)
-        && hasOnlyAllowedFields(data, fields)
+      let allowedFields = [
+        'ownerId',
+        'dateKey',
+        'mealType',
+        'mealTitle',
+        'imageUrl',
+        'photosJson',
+        'dishesJson',
+        'totalCalories',
+        'totalProtein',
+        'totalFat',
+        'totalCarbs',
+        'healthScore',
+        'createdAt',
+        'updatedAt'
+      ];
+      return hasRequiredFields(data, requiredFields)
+        && hasOnlyAllowedFields(data, allowedFields)
         && data.ownerId is string
         && data.ownerId.size() >= 1
         && data.ownerId.size() <= 128
@@ -178,6 +198,13 @@ service cloud.firestore {
         && data.mealTitle.size() >= 1
         && data.mealTitle.size() <= 120
         && isValidImageUrl(data.imageUrl)
+        && (!('photosJson' in data) || (
+          data.photosJson is string
+          && data.photosJson.size() >= 2
+          && data.photosJson.size() <= 350000
+          && data.photosJson[0:1] == '['
+          && data.photosJson[data.photosJson.size() - 1 : data.photosJson.size()] == ']'
+        ))
         && data.dishesJson is string
         && data.dishesJson.size() >= 2
         && data.dishesJson.size() <= 50000
@@ -206,7 +233,7 @@ service cloud.firestore {
     }
 
     match /allowedUsers/{emailKey} {
-      allow get: if isAdmin() || (hasVerifiedEmail() && authEmail() == emailKey);
+      allow get: if (hasVerifiedEmail() && authEmail() == emailKey) || isAdmin();
       allow list: if isAdmin();
       allow create: if isAdmin()
         && isValidAllowedUser(request.resource.data, emailKey)
@@ -220,7 +247,7 @@ service cloud.firestore {
     }
 
     match /accessRequests/{userId} {
-      allow get: if isAdmin() || isOwner(userId);
+      allow get: if isOwner(userId) || isAdmin();
       allow list: if isAdmin();
       allow create: if isOwner(userId)
         && hasVerifiedEmail()
@@ -229,24 +256,24 @@ service cloud.firestore {
         && isValidAccessRequest(request.resource.data, userId)
         && request.resource.data.requestedAt == request.time;
       allow update: if false;
-      allow delete: if isAdmin() || isOwner(userId);
+      allow delete: if isOwner(userId) || isAdmin();
     }
 
     match /userProfiles/{userId} {
-      allow get: if isApprovedUser() && isOwner(userId);
+      allow get: if isOwner(userId) && isApprovedUser();
       allow list: if false;
-      allow create: if isApprovedUser()
-        && isOwner(userId)
+      allow create: if isOwner(userId)
+        && isApprovedUser()
         && request.resource.data.ownerId == userId
         && isValidUserProfile(request.resource.data)
         && request.resource.data.updatedAt == request.time;
-      allow update: if isApprovedUser()
-        && isOwner(userId)
+      allow update: if isOwner(userId)
+        && isApprovedUser()
         && resource.data.ownerId == userId
         && isValidUserProfile(request.resource.data)
         && areImmutableFieldsUnchanged(['ownerId'])
         && request.resource.data.updatedAt == request.time;
-      allow delete: if isApprovedUser() && isOwner(userId);
+      allow delete: if isOwner(userId) && isApprovedUser();
     }
 
     match /mealLogs/{logId} {

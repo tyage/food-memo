@@ -1795,15 +1795,19 @@ els.btnCloseGoal.addEventListener('click', () => {
   els.goalModal.hidden = true;
 });
 
+function syncRecommendedGoalCalories() {
+  const checked = els.goalForm.querySelector('input[name="goal"]:checked');
+  const preset = GOAL_PRESETS[checked?.value || state.profile.goal];
+  if (preset) {
+    const genderOffset = els.selectGender.value === 'male' ? 350 : 0;
+    els.inputTargetKcal.value = preset.defaultCalories + genderOffset;
+  }
+}
+
 els.goalForm.querySelectorAll('input[name="goal"]').forEach((radio) => {
-  radio.addEventListener('change', () => {
-    const preset = GOAL_PRESETS[radio.value];
-    if (preset) {
-      const genderOffset = els.selectGender.value === 'male' ? 350 : 0;
-      els.inputTargetKcal.value = preset.defaultCalories + genderOffset;
-    }
-  });
+  radio.addEventListener('change', syncRecommendedGoalCalories);
 });
+els.selectGender.addEventListener('change', syncRecommendedGoalCalories);
 
 els.goalForm.addEventListener('submit', async (e) => {
   e.preventDefault();

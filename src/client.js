@@ -914,18 +914,14 @@ function selectMealSlot(slotId) {
     flushPendingAutoSave();
   }
   const prevSlot = state.activeMealType;
-  const prevSaved = getTodayLog()[prevSlot];
   state.activeMealType = slotId;
   const saved = getTodayLog()[slotId];
   if (saved) {
     state.currentSession = loadSavedIntoSession(saved);
     state.saveState = 'saved';
-  } else if (prevSlot !== slotId && (prevSaved || state.currentSession.isSaved)) {
+  } else if (prevSlot !== slotId) {
     state.currentSession = createEmptySession();
     state.saveState = 'idle';
-  } else if (state.currentSession.dishes.length > 0) {
-    state.saveState = 'idle';
-    scheduleAutoSave(0);
   }
   syncUrlState();
   renderAll();
@@ -1723,26 +1719,50 @@ async function saveMealContext(ctx) {
     renderSaveFooter();
   }
 
-  try {
-    const logRef = doc(db, 'mealLogs', docId);
-    if (alreadyExists) {
-      await updateDoc(logRef, mutableFields);
-    } else {
-      await setDoc(logRef, {
+  const logRef = doc(db, 'mealLogs', docId);
+  const writePromise = alreadyExists
+    ? updateDoc(logRef, mutableFields)
+    : setDoc(logRef, {
         ownerId: user.uid,
         dateKey: ctx.dateKey,
         mealType: ctx.mealType,
         ...mutableFields,
         createdAt: serverTimestamp()
       });
-      knownSavedDocIds.add(docId);
+
+  if (!alreadyExists) {
+    knownSavedDocIds.add(docId);
+  }
+
+  // With Firestore persistentLocalCache, awaiting writes while offline hangs until reconnect.
+  if (!navigator.onLine) {
+    writePromise.catch((err) => {
+      if (!alreadyExists) knownSavedDocIds.delete(docId);
+      handleFirestoreError(err, alreadyExists ? OperationType.UPDATE : OperationType.CREATE, logPath);
+    });
+    if (state.todayKey === ctx.dateKey && state.activeMealType === ctx.mealType) {
+      state.currentSession.isSaved = true;
+      state.saveState = 'saved';
+      renderSaveFooter();
     }
+    isSavingMeal = false;
+    if (queuedSaveContext) {
+      const next = queuedSaveContext;
+      queuedSaveContext = null;
+      saveMealContext(next);
+    }
+    return;
+  }
+
+  try {
+    await writePromise;
     if (state.todayKey === ctx.dateKey && state.activeMealType === ctx.mealType) {
       state.currentSession.isSaved = true;
       state.saveState = 'saved';
       renderSaveFooter();
     }
   } catch (err) {
+    if (!alreadyExists) knownSavedDocIds.delete(docId);
     if (state.todayKey === ctx.dateKey && state.activeMealType === ctx.mealType) {
       state.saveState = 'error';
       renderSaveFooter();
@@ -1769,8 +1789,18 @@ els.btnDeleteMeal.addEventListener('click', async () => {
   cancelPendingAutoSave();
   const slotObj = MEAL_SLOTS.find((s) => s.id === state.activeMealType) || MEAL_SLOTS[1];
   const docId = `${user.uid}_${state.todayKey}_${state.activeMealType}`;
+  const deletePromise = deleteDoc(doc(db, 'mealLogs', docId));
+  if (!navigator.onLine) {
+    deletePromise.catch((err) => handleFirestoreError(err, OperationType.DELETE, `mealLogs/${docId}`));
+    knownSavedDocIds.delete(docId);
+    state.currentSession = createEmptySession();
+    state.saveState = 'idle';
+    renderAll();
+    showToast(`${slotObj.label}の記録を削除しました（接続時に同期）`);
+    return;
+  }
   try {
-    await deleteDoc(doc(db, 'mealLogs', docId));
+    await deletePromise;
     knownSavedDocIds.delete(docId);
     state.currentSession = createEmptySession();
     state.saveState = 'idle';
@@ -1823,14 +1853,22 @@ els.goalForm.addEventListener('submit', async (e) => {
   const user = auth.currentUser;
   if (!user || state.authPhase !== 'approved') return;
 
+  const profilePromise = setDoc(doc(db, 'userProfiles', user.uid), {
+    ownerId: user.uid,
+    goal,
+    gender,
+    targetCalories,
+    updatedAt: serverTimestamp()
+  });
+  if (!navigator.onLine) {
+    profilePromise.catch((err) =>
+      handleFirestoreError(err, OperationType.WRITE, `userProfiles/${user.uid}`)
+    );
+    showToast('目標設定を保存しました（接続時に同期）');
+    return;
+  }
   try {
-    await setDoc(doc(db, 'userProfiles', user.uid), {
-      ownerId: user.uid,
-      goal,
-      gender,
-      targetCalories,
-      updatedAt: serverTimestamp()
-    });
+    await profilePromise;
     showToast('目標設定を保存しました');
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `userProfiles/${user.uid}`);
@@ -2032,6 +2070,11 @@ async function lookupBarcode(rawCode) {
     return;
   }
   if (!auth.currentUser || state.authPhase !== 'approved' || isLookingUpBarcode) return;
+  if (!navigator.onLine) {
+    els.barcodeStatus.textContent =
+      'オフラインのためバーコード検索はできません。料理名検索から追加してください';
+    return;
+  }
 
   isLookingUpBarcode = true;
   stopBarcodeCamera();
@@ -2307,6 +2350,21 @@ window.addEventListener('online', () => {
 window.addEventListener('offline', () => {
   updateConnectivityUI();
   showToast('オフラインです（閲覧・手動追加・自動保存はそのまま使えます）');
+});
+
+let lastKnownToday = getTodayKey();
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  const nowToday = getTodayKey();
+  if (nowToday !== lastKnownToday) {
+    const wasViewingToday = state.todayKey === lastKnownToday;
+    lastKnownToday = nowToday;
+    if (wasViewingToday && state.authPhase === 'approved') {
+      changeViewDate(nowToday);
+    } else if (state.authPhase === 'approved') {
+      renderDateNav();
+    }
+  }
 });
 
 async function initApp() {

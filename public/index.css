@@ -86,7 +86,8 @@ select {
 .brand-wrap {
   display: inline-flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.45rem;
+  flex-shrink: 0;
 }
 
 .brand-icon {
@@ -95,6 +96,7 @@ select {
   border-radius: 6px;
   border: 1px solid var(--border);
   display: block;
+  flex-shrink: 0;
 }
 
 .brand-title {
@@ -102,20 +104,23 @@ select {
   font-size: 1.05rem;
   font-weight: 700;
   letter-spacing: -0.01em;
+  white-space: nowrap;
 }
 
 .header-controls {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  flex-wrap: wrap;
+  gap: 0.45rem;
+  flex-wrap: nowrap;
+  min-width: 0;
 }
 
 .user-account-pill {
   display: inline-flex;
   align-items: center;
-  gap: 0.6rem;
-  padding-left: 0.5rem;
+  gap: 0.5rem;
+  padding-left: 0.25rem;
+  flex-shrink: 0;
 }
 
 .user-display-name {
@@ -1421,6 +1426,42 @@ select {
 
   .photo-stage {
     aspect-ratio: 4 / 3;
+  }
+}
+
+@media (max-width: 560px) {
+  .header-inner {
+    padding: 0.65rem 0.75rem;
+    gap: 0.4rem;
+  }
+
+  .brand-title {
+    font-size: 0.98rem;
+  }
+
+  .header-controls {
+    gap: 0.3rem;
+  }
+
+  .header-controls .btn-ghost {
+    min-height: 32px;
+    padding: 0 0.5rem;
+    font-size: 0.78rem;
+    white-space: nowrap;
+  }
+
+  .user-account-pill {
+    padding-left: 0;
+  }
+
+  .user-display-name {
+    display: none;
+  }
+
+  .user-account-pill .btn-text {
+    font-size: 0.78rem;
+    padding: 0.25rem 0.2rem;
+    white-space: nowrap;
   }
 }
 

@@ -254,15 +254,35 @@ async function proxyFirebaseAuth(req, res, url) {
   return res.end(req.method === 'HEAD' ? undefined : buf);
 }
 
-async function analyzeWithGemini({ imageBase64, mimeType, mealType, profile }) {
+async function analyzeWithGemini({ imageBase64, mimeType, mealType, profile, barcodeContext }) {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) return null;
+
+  const barcodeCode = /^\d{8,14}$/.test(String(barcodeContext?.barcode || ''))
+    ? String(barcodeContext.barcode)
+    : '';
+  const productNameHint = String(barcodeContext?.productNameHint || '')
+    .replace(/[\r\n]+/g, ' ')
+    .trim()
+    .slice(0, 80);
+
+  const barcodeInstruction = barcodeCode
+    ? `\n【市販食品ラベル登録モード（バーコード: ${barcodeCode}）】
+この写真は市販食品1品（バーコード ${barcodeCode}）のパッケージまたは「栄養成分表示」ラベルです。
+dishes配列は必ず1要素（1個・1袋・1本分）にまとめ、categoryは「市販食品」にしてください。
+印字されているエネルギー・たんぱく質・脂質・炭水化物・糖質・食物繊維・食塩相当量などをそのまま正確に読み取ってください（100gあたり表記のみで内容量が併記されている場合は1個・1袋分に換算してください）。
+${
+  productNameHint
+    ? `商品名が写真から読み取れない場合は「${productNameHint}」を商品名に使ってください。`
+    : 'パッケージに商品名が写っていれば正確に読み取り、成分表示のみの場合は内容から簡潔な商品名を付けてください。'
+}`
+    : '';
 
   const goalInfo = GOAL_PRESETS[profile?.goal] || GOAL_PRESETS.lose;
   const prompt = `あなたは日本の食事管理アプリのAI管理栄養士「みのり」です。
 添付された写真を注意深く観察し、写っているすべての料理・小鉢・付け合わせ・飲み物を特定して、日本食品標準成分表ベースで現実的な分量と14項目の栄養価を推定してください。
 （例：焼き鳥なら本数や部位、添えられた枝豆やキャベツ、定食ならご飯・汁物・副菜まで漏れなく分解してください）
-もし市販食品のパッケージや「栄養成分表示」ラベルが写っている場合は、印字されているエネルギー・たんぱく質・脂質・炭水化物・糖質・食物繊維・食塩相当量などの数値を最優先で正確に読み取り、1食分（1個・1袋・1本分）として出力してください。
+もし市販食品のパッケージや「栄養成分表示」ラベルが写っている場合は、印字されているエネルギー・たんぱく質・脂質・炭水化物・糖質・食物繊維・食塩相当量などの数値を最優先で正確に読み取り、1食分（1個・1袋・1本分）として出力してください。${barcodeInstruction}
 ユーザーの目標コースは「${goalInfo.label}」（1日目標 ${profile?.targetCalories || goalInfo.defaultCalories} kcal）、食事区分は「${mealType || '昼食'}」です。
 
 必ず以下のJSON形式のみで出力してください（Markdownのコードブロック不要）:
@@ -271,8 +291,8 @@ async function analyzeWithGemini({ imageBase64, mimeType, mealType, profile }) {
   "dishes": [
     {
       "name": "料理名（日本語）",
-      "category": "主食 | 主菜 | 副菜 | 汁物 | 一品料理 | 乳製品・間食 | 果物・間食 のいずれか",
-      "unitLabel": "推定分量（例: 4本 約160g、小鉢1皿 約60g、茶碗1杯 150g 等）",
+      "category": "主食 | 主菜 | 副菜 | 汁物 | 一品料理 | 乳製品・間食 | 果物・間食 | 市販食品 のいずれか",
+      "unitLabel": "推定分量（例: 4本 約160g、小鉢1皿 約60g、茶碗1杯 150g、1袋 80g 等）",
       "confidence": 0.92,
       "nutrients": {
         "calories": 250,
@@ -314,7 +334,7 @@ async function analyzeWithGemini({ imageBase64, mimeType, mealType, profile }) {
       }
     ],
     generationConfig: {
-      temperature: 0.2,
+      temperature: barcodeCode ? 0.1 : 0.2,
       responseMimeType: 'application/json'
     }
   });
@@ -363,24 +383,16 @@ async function analyzeWithGemini({ imageBase64, mimeType, mealType, profile }) {
       const n = Number(d?.nutrients?.[def.key]);
       baseNutrients[def.key] = Number.isFinite(n) && n > 0 ? n : 0;
     }
-    const dishName = String(d?.name || `料理 ${idx + 1}`).trim().slice(0, 80);
-    const reconciled = reconcileCalories({
-      calories: baseNutrients.calories,
-      protein: baseNutrients.protein,
-      fat: baseNutrients.fat,
-      carbs: baseNutrients.carbs,
-      fiber: baseNutrients.fiber,
-      name: dishName,
-      toleranceHigh: 1.45,
-      toleranceLow: 0.55
-    });
-    baseNutrients.calories = reconciled.calories;
+    baseNutrients.calories = Math.round(baseNutrients.calories);
+    const fallbackName = barcodeCode && productNameHint ? productNameHint : `料理 ${idx + 1}`;
+    const dishName = String(d?.name || fallbackName).trim().slice(0, 80) || fallbackName;
     return {
       instanceId: `ai_dish_${Date.now()}_${idx}`,
       foodId: null,
+      ...(barcodeCode && idx === 0 ? { barcode: barcodeCode } : {}),
       name: dishName,
-      category: String(d?.category || '一品料理').trim().slice(0, 40),
-      unitLabel: String(d?.unitLabel || '1人前').trim().slice(0, 40),
+      category: String(d?.category || (barcodeCode ? '市販食品' : '一品料理')).trim().slice(0, 40),
+      unitLabel: String(d?.unitLabel || (barcodeCode ? '1個' : '1人前')).trim().slice(0, 40),
       ratio: 1.0,
       confidence: Number.isFinite(Number(d?.confidence)) ? Number(d.confidence) : 0.9,
       baseNutrients
@@ -389,7 +401,7 @@ async function analyzeWithGemini({ imageBase64, mimeType, mealType, profile }) {
 
   return {
     mode: 'ai',
-    mealTitle: parsed.mealTitle || '写真解析メニュー',
+    mealTitle: parsed.mealTitle || (barcodeCode && dishes[0]?.name) || '写真解析メニュー',
     dishes,
     customAiAdvice: parsed.customAiAdvice || null
   };
@@ -400,110 +412,63 @@ function nonNegNum(v) {
   return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
-const ALCOHOL_NAME_RE =
-  /ビール|発泡酒|新ジャンル|日本酒|清酒|焼酎|ワイン|チューハイ|サワー|ハイボール|ウイスキー|ウォッカ|ジン|ラム|カクテル|梅酒|シャンパン|スパークリングワイン|アルコール|beer|wine|sake|whisky|whiskey|vodka|shochu|chuhai|alcohol/i;
-const ZERO_CAL_SWEETENER_RE = /ゼロ|zero|ノンカロリー|カロリー0|ラカント|エリスリトール|パルスイート/i;
+const OFF_CRITICAL_WARNING_LABELS = new Map([
+  ['en:nutrition-energy-value-in-kcal-does-not-match-value-in-kj', 'kcalとkJの値が一致していません'],
+  ['en:nutrition-value-very-high-for-category-energy', 'エネルギー値が極端に高めです'],
+  ['en:nutrition-value-very-low-for-category-energy', 'エネルギー値が極端に低めです'],
+  ['en:nutrition-all-values-zero', '栄養成分がすべて0になっています'],
+  ['en:nutrition-no-energy', 'エネルギー値が未登録です']
+]);
 
-export function reconcileCalories({
-  calories,
-  kcalPer100g = 0,
-  protein = 0,
-  fat = 0,
-  carbs = 0,
-  fiber = 0,
-  alcohol = 0,
-  name = '',
-  toleranceHigh = 1.25,
-  toleranceLow = 0.65
-}) {
-  const safeCalories = nonNegNum(calories);
-  const p = nonNegNum(protein);
-  const f = nonNegNum(fat);
-  const c = nonNegNum(carbs);
-  const fib = Math.min(c, nonNegNum(fiber));
-  const digestibleCarbs = Math.max(0, c - fib);
+const OFF_GENERIC_NUTRITION_WARNING_RE =
+  /^en:nutrition-.*(does-not-match|mismatch|over-100|higher-than|greater-than|exceeds|very-high-for-category-(energy|fat|proteins|carbohydrates))/i;
 
-  // Japanese Food Labeling Standards: P=4, F=9, available carbs=4, fiber=2 kcal/g
-  const atwaterLow = p * 4 + f * 9 + digestibleCarbs * 4;
-  const atwaterStd = atwaterLow + fib * 2;
-  const atwaterHigh = p * 4 + f * 9 + c * 4;
+export function assessOpenFoodFactsQuality({
+  errorsTags = [],
+  warningsTags = [],
+  kcalPer100g = 0
+} = {}) {
+  const reasons = [];
+  const matchedTags = [];
 
-  const isAlcoholic = nonNegNum(alcohol) > 0 || ALCOHOL_NAME_RE.test(String(name || ''));
-  const isZeroCalSweetener =
-    safeCalories === 0 && p < 1 && f < 1 && ZERO_CAL_SWEETENER_RE.test(String(name || ''));
-  const impossibleDensity = nonNegNum(kcalPer100g) > 910;
-
-  if (atwaterHigh > 5 && !isZeroCalSweetener) {
-    const minPlausible = Math.max(0, atwaterLow * toleranceLow - 20);
-    const maxPlausible = atwaterHigh * toleranceHigh + 25;
-    const tooHigh = !isAlcoholic && safeCalories > maxPlausible;
-    const tooLow = safeCalories < minPlausible;
-
-    if (impossibleDensity || tooHigh || tooLow) {
-      const fromKj = safeCalories / 4.184;
-      const kjMatchesMacros =
-        Math.abs(fromKj - atwaterStd) <= Math.max(15, atwaterStd * 0.12) &&
-        (!impossibleDensity || nonNegNum(kcalPer100g) / 4.184 <= 910);
-      if (kjMatchesMacros) {
-        return { calories: Math.round(fromKj), corrected: true };
+  for (const tag of Array.isArray(errorsTags) ? errorsTags : []) {
+    if (typeof tag === 'string' && /^en:(nutrition|energy)-/i.test(tag)) {
+      matchedTags.push(tag);
+      if (!reasons.includes('栄養成分データにエラーがあります')) {
+        reasons.push('栄養成分データにエラーがあります');
       }
-      return { calories: Math.round(atwaterStd), corrected: true };
-    }
-    return { calories: Math.round(safeCalories), corrected: false };
-  }
-
-  if (impossibleDensity && nonNegNum(kcalPer100g) / 4.184 <= 910) {
-    return { calories: Math.round(safeCalories / 4.184), corrected: true };
-  }
-  return { calories: Math.round(safeCalories), corrected: false };
-}
-
-async function estimateNamedProductWithGemini(name, unitLabel) {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) return null;
-
-  const prompt = `日本の市販食品「${name}」（内容量/目安: ${unitLabel || '1個'}）の標準的な1食分・1個分の14項目栄養価をJSONのみで推定してください（コードブロック不要）:
-{"calories":0,"protein":0,"fat":0,"carbs":0,"sugar":0,"fiber":0,"salt":0,"satFat":0,"calcium":0,"iron":0,"vitA":0,"vitB1":0,"vitB2":0,"vitC":0}`;
-
-  const requestBody = JSON.stringify({
-    contents: [{ parts: [{ text: prompt }] }],
-    generationConfig: { temperature: 0.1, responseMimeType: 'application/json' }
-  });
-
-  for (const modelName of [...new Set(DEFAULT_GEMINI_MODELS)]) {
-    try {
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-          body: requestBody,
-          signal: AbortSignal.timeout(12000)
-        }
-      );
-      if (!res.ok) {
-        if (res.status !== 404 && res.status !== 503) break;
-        continue;
-      }
-      const result = await res.json();
-      const rawText = result?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-      const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
-      const parsed = JSON.parse(cleaned);
-      const out = {};
-      for (const def of NUTRIENT_DEFS) {
-        out[def.key] = nonNegNum(parsed?.[def.key]);
-      }
-      return out;
-    } catch {
-      break;
     }
   }
-  return null;
+
+  for (const tag of Array.isArray(warningsTags) ? warningsTags : []) {
+    if (typeof tag !== 'string') continue;
+    const known = OFF_CRITICAL_WARNING_LABELS.get(tag);
+    if (known) {
+      matchedTags.push(tag);
+      if (!reasons.includes(known)) reasons.push(known);
+    } else if (OFF_GENERIC_NUTRITION_WARNING_RE.test(tag)) {
+      matchedTags.push(tag);
+      if (!reasons.includes('栄養成分の値に不整合の警告があります')) {
+        reasons.push('栄養成分の値に不整合の警告があります');
+      }
+    }
+  }
+
+  if (nonNegNum(kcalPer100g) > 920) {
+    const msg = '100gあたりのエネルギーが異常値です';
+    if (!reasons.includes(msg)) reasons.push(msg);
+  }
+
+  return {
+    hasWarning: reasons.length > 0,
+    warningMessage: reasons.length > 0 ? reasons.join('・') : null,
+    matchedTags
+  };
 }
 
 export async function lookupBarcodeProduct(barcode) {
   const fields =
-    'product_name,product_name_ja,brands,quantity,serving_size,serving_quantity,product_quantity,nutriments';
+    'product_name,product_name_ja,product_name_en,brands,quantity,serving_size,serving_quantity,product_quantity,nutriments,data_quality_errors_tags,data_quality_warnings_tags';
   const url = `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(
     barcode
   )}.json?fields=${fields}`;
@@ -526,7 +491,7 @@ export async function lookupBarcodeProduct(barcode) {
   }
 
   const p = data.product;
-  const rawName = (p.product_name_ja || p.product_name || '').trim();
+  const rawName = (p.product_name_ja || p.product_name || p.product_name_en || '').trim();
   const brand = (p.brands || '').split(',')[0].trim();
   const name = rawName
     ? brand && !rawName.toLowerCase().includes(brand.toLowerCase()) && brand.length <= 20
@@ -573,7 +538,6 @@ export async function lookupBarcodeProduct(barcode) {
   const fat = readVal('fat', 1);
   const carbs = readVal('carbohydrates', 1);
   const fiber = Math.min(carbs, readVal('fiber', 1));
-  const alcohol = readVal('alcohol', 1);
   // Japanese nutrition defines 糖質 as available carbohydrates (炭水化物 − 食物繊維), not OFF's simple sugars (糖類)
   const sugar = carbs > 0 ? Math.max(0, carbs - fiber) : readVal('sugars', 1);
   const salt =
@@ -582,19 +546,8 @@ export async function lookupBarcodeProduct(barcode) {
       : readVal('sodium', 2.54);
   const satFat = readVal('saturated-fat', 1);
 
-  const reconciledCal = reconcileCalories({
-    calories: rawCalories,
-    kcalPer100g,
-    protein,
-    fat,
-    carbs,
-    fiber,
-    alcohol,
-    name
-  });
-
-  let baseNutrients = {
-    calories: reconciledCal.calories,
+  const baseNutrients = {
+    calories: Math.round(rawCalories),
     protein: Number(protein.toFixed(1)),
     fat: Number(fat.toFixed(1)),
     carbs: Number(carbs.toFixed(1)),
@@ -616,28 +569,29 @@ export async function lookupBarcodeProduct(barcode) {
     .trim()
     .slice(0, 40);
 
-  let estimated = false;
   const zeroMacros =
     baseNutrients.calories === 0 &&
     baseNutrients.protein === 0 &&
     baseNutrients.fat === 0 &&
     baseNutrients.carbs === 0;
   const isZeroCalDrink = /水|water|お茶|緑茶|麦茶|烏龍茶|紅茶|ブラックコーヒー/i.test(name);
+  const missingNutrition = zeroMacros && !isZeroCalDrink;
 
-  if (zeroMacros && rawName && !isZeroCalDrink) {
-    const est = await estimateNamedProductWithGemini(name, unitLabel);
-    if (est) {
-      baseNutrients = est;
-      estimated = true;
-    }
-  }
+  const quality = assessOpenFoodFactsQuality({
+    errorsTags: p.data_quality_errors_tags,
+    warningsTags: p.data_quality_warnings_tags,
+    kcalPer100g
+  });
 
   return {
     found: true,
     barcode,
-    estimated,
-    calorieCorrected: reconciledCal.corrected && !estimated,
-    source: estimated ? 'openfoodfacts+ai' : 'openfoodfacts',
+    missingNutrition,
+    dataQualityWarning: missingNutrition
+      ? 'Open Food Factsに栄養成分の登録がありません'
+      : quality.warningMessage,
+    qualityTags: quality.matchedTags,
+    source: 'openfoodfacts',
     dish: {
       instanceId: `barcode_${barcode}_${Date.now()}`,
       foodId: null,
@@ -693,7 +647,7 @@ const server = http.createServer(async (req, res) => {
       }
 
       const body = await readJsonBody(req);
-      const { imageBase64, mimeType, fileName, colorHint, mealType, profile } = body;
+      const { imageBase64, mimeType, fileName, colorHint, mealType, profile, barcodeContext } = body;
 
       if (!imageBase64) {
         return sendJson(res, 400, { error: '画像データが見つかりません。' });
@@ -701,7 +655,13 @@ const server = http.createServer(async (req, res) => {
 
       if (process.env.GEMINI_API_KEY) {
         try {
-          const aiResult = await analyzeWithGemini({ imageBase64, mimeType, mealType, profile });
+          const aiResult = await analyzeWithGemini({
+            imageBase64,
+            mimeType,
+            mealType,
+            profile,
+            barcodeContext
+          });
           if (aiResult && aiResult.dishes?.length > 0) {
             return sendJson(res, 200, aiResult);
           }

@@ -188,6 +188,8 @@ const state = {
     targetCalories: 1650
   },
   logsByDate: {},
+  userBarcodesByCode: {},
+  userBarcodesList: [],
   activeMealType: initialUrl.activeMealType,
   activeScope: initialUrl.activeScope,
   saveState: 'idle', // 'idle' | 'saving' | 'saved' | 'error'
@@ -242,6 +244,7 @@ const els = {
   photoMealTitle: document.getElementById('photo-meal-title'),
   fileInputGallery: document.getElementById('file-input-gallery'),
   fileInputCamera: document.getElementById('file-input-camera'),
+  fileInputBarcodeLabel: document.getElementById('file-input-barcode-label'),
   btnTriggerCamera: document.getElementById('btn-trigger-camera'),
   btnTriggerUpload: document.getElementById('btn-trigger-upload'),
   btnTriggerBarcode: document.getElementById('btn-trigger-barcode'),
@@ -309,10 +312,14 @@ const els = {
   barcodeStatus: document.getElementById('barcode-status'),
   barcodeNotfoundBox: document.getElementById('barcode-notfound-box'),
   barcodeNotfoundMsg: document.getElementById('barcode-notfound-msg'),
+  barcodeIssuePreview: document.getElementById('barcode-issue-preview'),
   btnBarcodePhotoLabel: document.getElementById('btn-barcode-photo-label'),
+  btnBarcodeUseRaw: document.getElementById('btn-barcode-use-raw'),
   barcodeManualForm: document.getElementById('barcode-manual-form'),
   barcodeManualInput: document.getElementById('barcode-manual-input'),
   btnBarcodeSearch: document.getElementById('btn-barcode-search'),
+  barcodeSavedSection: document.getElementById('barcode-saved-section'),
+  barcodeSavedList: document.getElementById('barcode-saved-list'),
 
   toastBanner: document.getElementById('toast-banner')
 };
@@ -372,6 +379,7 @@ let unsubAllowSelf = null;
 let unsubRequestSelf = null;
 let unsubProfile = null;
 let unsubMealLogs = null;
+let unsubUserBarcodes = null;
 let unsubAdminRequests = null;
 let unsubAdminMembers = null;
 
@@ -383,6 +391,10 @@ function teardownDataListeners() {
   if (unsubMealLogs) {
     unsubMealLogs();
     unsubMealLogs = null;
+  }
+  if (unsubUserBarcodes) {
+    unsubUserBarcodes();
+    unsubUserBarcodes = null;
   }
 }
 
@@ -445,9 +457,38 @@ async function signInWithGoogle() {
 }
 
 const knownSavedDocIds = new Set();
+const knownBarcodeDocIds = new Set();
+
+const NUTRIENT_MAX_BOUNDS = {
+  calories: 10000,
+  protein: 1000,
+  fat: 1000,
+  carbs: 2000,
+  sugar: 2000,
+  fiber: 1000,
+  salt: 200,
+  satFat: 500,
+  calcium: 20000,
+  iron: 500,
+  vitA: 50000,
+  vitB1: 200,
+  vitB2: 200,
+  vitC: 20000
+};
+
+function sanitizeNutrientMap(raw) {
+  const out = {};
+  for (const def of NUTRIENT_DEFS) {
+    const maxVal = NUTRIENT_MAX_BOUNDS[def.key] ?? 10000;
+    const n = Number(raw?.[def.key]);
+    const bounded = Number.isFinite(n) && n > 0 ? Math.min(maxVal, n) : 0;
+    out[def.key] = def.key === 'calories' ? Math.round(bounded) : Number(bounded.toFixed(2));
+  }
+  return out;
+}
 
 function startApprovedUserListeners(user) {
-  if (unsubProfile || unsubMealLogs) return;
+  if (unsubProfile || unsubMealLogs || unsubUserBarcodes) return;
 
   const profileRef = doc(db, 'userProfiles', user.uid);
   unsubProfile = onSnapshot(
@@ -483,7 +524,8 @@ function startApprovedUserListeners(user) {
         }
         let parsedDishes = [];
         try {
-          parsedDishes = JSON.parse(data.dishesJson || '[]');
+          const parsed = JSON.parse(data.dishesJson || '[]');
+          parsedDishes = Array.isArray(parsed) ? parsed : [];
         } catch {
           parsedDishes = [];
         }
@@ -520,6 +562,39 @@ function startApprovedUserListeners(user) {
       renderAll();
     },
     (err) => handleFirestoreError(err, OperationType.LIST, 'mealLogs')
+  );
+
+  const barcodesQuery = query(collection(db, 'userBarcodes'), where('ownerId', '==', user.uid));
+  unsubUserBarcodes = onSnapshot(
+    barcodesQuery,
+    (snapshot) => {
+      const map = {};
+      const list = [];
+      knownBarcodeDocIds.clear();
+      snapshot.forEach((docSnap) => {
+        knownBarcodeDocIds.add(docSnap.id);
+        const data = docSnap.data();
+        if (!data.barcode) return;
+        const baseNutrients = sanitizeNutrientMap(data.nutrients);
+        const item = {
+          docId: docSnap.id,
+          barcode: data.barcode,
+          name: data.name || `商品 (${data.barcode})`,
+          category: data.category || '市販食品',
+          unitLabel: data.unitLabel || '1個',
+          baseNutrients,
+          calories: baseNutrients.calories,
+          updatedAtSec: data.updatedAt?.seconds || 0
+        };
+        map[data.barcode] = item;
+        list.push(item);
+      });
+      list.sort((a, b) => b.updatedAtSec - a.updatedAtSec || a.name.localeCompare(b.name, 'ja'));
+      state.userBarcodesByCode = map;
+      state.userBarcodesList = list;
+      renderSavedBarcodesList();
+    },
+    (err) => handleFirestoreError(err, OperationType.LIST, 'userBarcodes')
   );
 }
 
@@ -577,8 +652,11 @@ function applyApprovalState(user, allowStatus, hasPendingRequest) {
 onAuthStateChanged(auth, (user) => {
   teardownAllListeners();
   knownSavedDocIds.clear();
+  knownBarcodeDocIds.clear();
   state.currentUser = user;
   state.logsByDate = {};
+  state.userBarcodesByCode = {};
+  state.userBarcodesList = [];
   state.adminRequests = [];
   state.adminAllowedUsers = [];
   state.saveState = 'idle';
@@ -1440,17 +1518,18 @@ function prepareImageFile(file) {
   });
 }
 
-async function handlePhotoFiles(fileList) {
+async function handlePhotoFiles(fileList, barcodeCapture = null) {
   const files = Array.from(fileList || []).filter(Boolean);
   if (files.length === 0 || !auth.currentUser || state.authPhase !== 'approved') return;
 
+  const isBarcodeLabel = Boolean(barcodeCapture?.barcode);
   const remainingSlots = MAX_PHOTOS_PER_MEAL - state.currentSession.photos.length;
-  if (remainingSlots <= 0) {
+  if (!isBarcodeLabel && remainingSlots <= 0) {
     showToast(`写真は1食につき最大${MAX_PHOTOS_PER_MEAL}枚までです`);
     return;
   }
-  const targetFiles = files.slice(0, remainingSlots);
-  if (files.length > remainingSlots) {
+  const targetFiles = isBarcodeLabel ? files.slice(0, 1) : files.slice(0, remainingSlots);
+  if (!isBarcodeLabel && files.length > remainingSlots) {
     showToast(`上限（${MAX_PHOTOS_PER_MEAL}枚）に合わせて${targetFiles.length}枚を解析します`);
   }
 
@@ -1460,6 +1539,7 @@ async function handlePhotoFiles(fileList) {
   let sawFallback = false;
   let sawRateLimit = false;
   let lastTitle = '';
+  let cachedBarcodeDish = null;
 
   try {
     els.scanOverlay.hidden = false;
@@ -1468,13 +1548,16 @@ async function handlePhotoFiles(fileList) {
 
     for (let idx = 0; idx < targetFiles.length; idx++) {
       const file = targetFiles[idx];
-      els.scanOverlayLabel.textContent =
-        targetFiles.length > 1
+      els.scanOverlayLabel.textContent = isBarcodeLabel
+        ? '成分表示を読み取っています…'
+        : targetFiles.length > 1
           ? `写真を解析しています… (${idx + 1}/${targetFiles.length})`
           : '写真を解析しています…';
 
       const prepared = await prepareImageFile(file);
-      els.mealPhotoImg.src = prepared.dataUrl;
+      if (!isBarcodeLabel || state.currentSession.photos.length === 0) {
+        els.mealPhotoImg.src = prepared.dataUrl;
+      }
 
       const fallbackParams = {
         fileName: file.name || '',
@@ -1485,20 +1568,27 @@ async function handlePhotoFiles(fileList) {
       let result = null;
       if (isOnline && idToken) {
         try {
+          const payload = {
+            imageBase64: prepared.base64,
+            mimeType: prepared.mimeType,
+            fileName: file.name || '',
+            colorHint: prepared.colorHint,
+            mealType: slotObj.label,
+            profile: state.profile
+          };
+          if (isBarcodeLabel) {
+            payload.barcodeContext = {
+              barcode: barcodeCapture.barcode,
+              productNameHint: barcodeCapture.productNameHint || ''
+            };
+          }
           const res = await fetch('/api/analyze', {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
               Authorization: `Bearer ${idToken}`
             },
-            body: JSON.stringify({
-              imageBase64: prepared.base64,
-              mimeType: prepared.mimeType,
-              fileName: file.name || '',
-              colorHint: prepared.colorHint,
-              mealType: slotObj.label,
-              profile: state.profile
-            })
+            body: JSON.stringify(payload)
           });
 
           if (res.status === 401 || res.status === 403) {
@@ -1515,21 +1605,29 @@ async function handlePhotoFiles(fileList) {
       }
       const isMulti = state.currentSession.photos.length > 0 || state.currentSession.dishes.length > 0;
 
-      state.currentSession.photos.push({
-        id: `photo_${Date.now()}_${idx}`,
-        imageUrl: prepared.dataUrl,
-        thumbnailUrl: prepared.thumbnailUrl
-      });
-      state.currentSession.activePhotoIndex = state.currentSession.photos.length - 1;
+      if (state.currentSession.photos.length < MAX_PHOTOS_PER_MEAL) {
+        state.currentSession.photos.push({
+          id: `photo_${Date.now()}_${idx}`,
+          imageUrl: prepared.dataUrl,
+          thumbnailUrl: prepared.thumbnailUrl
+        });
+        state.currentSession.activePhotoIndex = state.currentSession.photos.length - 1;
+        addedPhotos++;
+      }
       state.currentSession.isSaved = false;
 
       const newDishes = (result.dishes || []).map((d, dIdx) => ({
         ...d,
+        ...(isBarcodeLabel && dIdx === 0 ? { barcode: barcodeCapture.barcode } : {}),
         instanceId: `${d.instanceId || 'dish'}_${Date.now()}_${idx}_${dIdx}`
       }));
       state.currentSession.dishes.push(...newDishes);
-      addedPhotos++;
       addedDishCount += newDishes.length;
+
+      if (isBarcodeLabel && result.mode === 'ai' && newDishes.length > 0) {
+        const savedOk = await saveUserBarcode(barcodeCapture.barcode, newDishes[0]);
+        if (savedOk) cachedBarcodeDish = newDishes[0];
+      }
 
       const newTitle = (result.mealTitle || '').trim();
       if (newTitle) {
@@ -1553,7 +1651,7 @@ async function handlePhotoFiles(fileList) {
         !isMulti && targetFiles.length === 1 ? result.customAiAdvice || null : null;
     }
 
-    if (addedPhotos > 0) {
+    if (addedPhotos > 0 || addedDishCount > 0) {
       if (state.activeScope === 'daily') {
         state.activeScope = 'meal';
         syncUrlState();
@@ -1567,6 +1665,9 @@ async function handlePhotoFiles(fileList) {
         showToast('AI解析が混み合っているため簡易推定で追加しました。メニューを調整できます');
       } else if (sawFallback) {
         showToast('簡易推定でメニューを追加しました。必要に応じて調整してください');
+      } else if (cachedBarcodeDish) {
+        const kcal = Math.round(cachedBarcodeDish.baseNutrients?.calories || 0);
+        showToast(`「${cachedBarcodeDish.name}」を追加し、バーコードを記憶しました（${kcal} kcal）`);
       } else if (addedPhotos > 1) {
         showToast(`写真${addedPhotos}枚から${addedDishCount}品を追加し、自動保存しました`);
       } else {
@@ -1957,14 +2058,30 @@ els.addMemberForm.addEventListener('submit', async (e) => {
 // Camera, Upload, Search, Scope & Date Controls
 // ==========================================================================
 
-async function openCameraModal() {
+let cameraModalBarcodeContext = null;
+let activeLabelCaptureContext = null;
+
+async function openCameraModal(barcodeCapture = null) {
+  const capture = barcodeCapture?.barcode ? barcodeCapture : null;
   const isTouchMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
   if (isTouchMobile) {
-    els.fileInputCamera.click();
+    if (capture) {
+      activeLabelCaptureContext = capture;
+      els.fileInputBarcodeLabel.click();
+    } else {
+      activeLabelCaptureContext = null;
+      els.fileInputCamera.click();
+    }
     return;
   }
   if (!navigator.mediaDevices?.getUserMedia) {
-    els.fileInputGallery.click();
+    if (capture) {
+      activeLabelCaptureContext = capture;
+      els.fileInputBarcodeLabel.click();
+    } else {
+      activeLabelCaptureContext = null;
+      els.fileInputGallery.click();
+    }
     return;
   }
   try {
@@ -1972,10 +2089,17 @@ async function openCameraModal() {
       video: { facingMode: 'environment' },
       audio: false
     });
+    cameraModalBarcodeContext = capture;
     els.cameraVideo.srcObject = state.cameraStream;
     els.cameraModal.hidden = false;
   } catch {
-    els.fileInputGallery.click();
+    if (capture) {
+      activeLabelCaptureContext = capture;
+      els.fileInputBarcodeLabel.click();
+    } else {
+      activeLabelCaptureContext = null;
+      els.fileInputGallery.click();
+    }
   }
 }
 
@@ -1984,21 +2108,33 @@ function closeCameraModal() {
     state.cameraStream.getTracks().forEach((t) => t.stop());
     state.cameraStream = null;
   }
+  cameraModalBarcodeContext = null;
   els.cameraVideo.srcObject = null;
   els.cameraModal.hidden = true;
 }
 
-els.btnTriggerCamera.addEventListener('click', openCameraModal);
-els.btnTriggerUpload.addEventListener('click', () => els.fileInputGallery.click());
+els.btnTriggerCamera.addEventListener('click', () => openCameraModal(null));
+els.btnTriggerUpload.addEventListener('click', () => {
+  activeLabelCaptureContext = null;
+  els.fileInputGallery.click();
+});
 els.btnCloseCamera.addEventListener('click', closeCameraModal);
 els.btnFallbackFile.addEventListener('click', () => {
+  const capture = cameraModalBarcodeContext;
   closeCameraModal();
-  els.fileInputGallery.click();
+  if (capture) {
+    activeLabelCaptureContext = capture;
+    els.fileInputBarcodeLabel.click();
+  } else {
+    activeLabelCaptureContext = null;
+    els.fileInputGallery.click();
+  }
 });
 
 els.btnSnapPhoto.addEventListener('click', () => {
   const video = els.cameraVideo;
   if (!video.videoWidth) return;
+  const capture = cameraModalBarcodeContext;
   const canvas = document.createElement('canvas');
   canvas.width = video.videoWidth;
   canvas.height = video.videoHeight;
@@ -2008,7 +2144,7 @@ els.btnSnapPhoto.addEventListener('click', () => {
     (blob) => {
       if (blob) {
         const file = new File([blob], `camera-meal-${Date.now()}.jpg`, { type: 'image/jpeg' });
-        handlePhotoFiles([file]);
+        handlePhotoFiles([file], capture);
       }
     },
     'image/jpeg',
@@ -2018,24 +2154,232 @@ els.btnSnapPhoto.addEventListener('click', () => {
 
 els.fileInputGallery.addEventListener('change', (e) => {
   const files = e.target.files;
-  if (files && files.length > 0) handlePhotoFiles(files);
+  if (files && files.length > 0) handlePhotoFiles(files, null);
   e.target.value = '';
 });
 
 els.fileInputCamera.addEventListener('change', (e) => {
   const files = e.target.files;
-  if (files && files.length > 0) handlePhotoFiles(files);
+  if (files && files.length > 0) handlePhotoFiles(files, null);
+  e.target.value = '';
+});
+
+els.fileInputBarcodeLabel.addEventListener('change', (e) => {
+  const files = e.target.files;
+  const capture = activeLabelCaptureContext;
+  activeLabelCaptureContext = null;
+  if (files && files.length > 0) handlePhotoFiles(files, capture);
   e.target.value = '';
 });
 
 // ==========================================================================
-// Barcode Scanner (Native BarcodeDetector + ZXing fallback for iOS Safari)
+// Barcode Scanner & User Barcode Cache
 // ==========================================================================
 
 let barcodeStream = null;
 let barcodeZxingControls = null;
 let barcodeDetectTimer = null;
 let isLookingUpBarcode = false;
+let pendingBarcodeIssue = null;
+
+function instantiateDishFromSavedBarcode(item) {
+  return {
+    instanceId: `barcode_${item.barcode}_${Date.now()}`,
+    foodId: null,
+    barcode: item.barcode,
+    name: item.name,
+    category: item.category || '市販食品',
+    unitLabel: item.unitLabel || '1個',
+    ratio: 1.0,
+    confidence: 1.0,
+    baseNutrients: structuredClone(item.baseNutrients)
+  };
+}
+
+const deletingBarcodeIds = new Set();
+
+async function saveUserBarcode(barcode, dish) {
+  const user = auth.currentUser;
+  if (!user || state.authPhase !== 'approved') return false;
+  const code = String(barcode || '').replace(/[^\d]/g, '');
+  if (!/^\d{8,14}$/.test(code) || !dish) return false;
+
+  const cleanNutrients = sanitizeNutrientMap(dish.baseNutrients);
+  const docId = `${user.uid}_${code}`;
+  const ref = doc(db, 'userBarcodes', docId);
+  const alreadyExists = Boolean(state.userBarcodesByCode[code]) || knownBarcodeDocIds.has(docId);
+
+  const mutableFields = {
+    name: String(dish.name || `商品 (${code})`).trim().slice(0, 80) || `商品 (${code})`,
+    category: String(dish.category || '市販食品').trim().slice(0, 40) || '市販食品',
+    unitLabel: String(dish.unitLabel || '1個').trim().slice(0, 40) || '1個',
+    nutrients: cleanNutrients,
+    calories: cleanNutrients.calories,
+    source: 'label_photo',
+    updatedAt: serverTimestamp()
+  };
+  const createPayload = {
+    ownerId: user.uid,
+    barcode: code,
+    ...mutableFields,
+    createdAt: serverTimestamp()
+  };
+
+  if (!alreadyExists) knownBarcodeDocIds.add(docId);
+
+  const writePromise = alreadyExists ? updateDoc(ref, mutableFields) : setDoc(ref, createPayload);
+
+  if (!navigator.onLine) {
+    writePromise.catch((err) => {
+      if (!alreadyExists) knownBarcodeDocIds.delete(docId);
+      handleFirestoreError(
+        err,
+        alreadyExists ? OperationType.UPDATE : OperationType.CREATE,
+        `userBarcodes/${docId}`
+      );
+    });
+    return true;
+  }
+
+  try {
+    await writePromise;
+    knownBarcodeDocIds.add(docId);
+    return true;
+  } catch (err) {
+    // Recover from cross-device or initial-snapshot race between create and update
+    if (!alreadyExists && err?.code === 'permission-denied') {
+      try {
+        await updateDoc(ref, mutableFields);
+        knownBarcodeDocIds.add(docId);
+        return true;
+      } catch (retryErr) {
+        err = retryErr;
+      }
+    } else if (alreadyExists && err?.code === 'not-found') {
+      try {
+        await setDoc(ref, createPayload);
+        knownBarcodeDocIds.add(docId);
+        return true;
+      } catch (retryErr) {
+        err = retryErr;
+      }
+    }
+    if (!alreadyExists) knownBarcodeDocIds.delete(docId);
+    handleFirestoreError(
+      err,
+      alreadyExists ? OperationType.UPDATE : OperationType.CREATE,
+      `userBarcodes/${docId}`
+    );
+    return false;
+  }
+}
+
+async function deleteUserBarcode(item, btnEl = null) {
+  const user = auth.currentUser;
+  if (!user || state.authPhase !== 'approved' || !item?.barcode) return;
+  const docId =
+    typeof item.docId === 'string' && item.docId.startsWith(`${user.uid}_`)
+      ? item.docId
+      : `${user.uid}_${item.barcode}`;
+  if (deletingBarcodeIds.has(docId)) return;
+  deletingBarcodeIds.add(docId);
+  if (btnEl) btnEl.disabled = true;
+
+  const delPromise = deleteDoc(doc(db, 'userBarcodes', docId));
+  if (!navigator.onLine) {
+    delPromise
+      .catch((err) => handleFirestoreError(err, OperationType.DELETE, `userBarcodes/${docId}`))
+      .finally(() => deletingBarcodeIds.delete(docId));
+    knownBarcodeDocIds.delete(docId);
+    showToast(`「${item.name}」の記憶を削除しました（接続時に同期）`);
+    return;
+  }
+  try {
+    await delPromise;
+    knownBarcodeDocIds.delete(docId);
+    showToast(`「${item.name}」の記憶を削除しました`);
+  } catch (err) {
+    if (btnEl) btnEl.disabled = false;
+    handleFirestoreError(err, OperationType.DELETE, `userBarcodes/${docId}`);
+    showToast('削除に失敗しました');
+  } finally {
+    deletingBarcodeIds.delete(docId);
+  }
+}
+
+function addBarcodeDishToSession(dish, toastMessage) {
+  state.currentSession.dishes.push(dish);
+  state.currentSession.isSaved = false;
+  state.currentSession.customAiAdvice = null;
+  if (!state.currentSession.mealTitle) {
+    state.currentSession.mealTitle = dish.name.slice(0, 120);
+  } else if (!state.currentSession.mealTitle.includes(dish.name)) {
+    state.currentSession.mealTitle = `${state.currentSession.mealTitle}、${dish.name}`.slice(
+      0,
+      120
+    );
+  }
+  if (state.activeScope === 'daily') {
+    state.activeScope = 'meal';
+    syncUrlState();
+  }
+  closeBarcodeModal();
+  renderAll();
+  scheduleAutoSave(0);
+  showToast(toastMessage);
+}
+
+function renderSavedBarcodesList() {
+  const items = state.userBarcodesList || [];
+  if (items.length === 0) {
+    els.barcodeSavedSection.hidden = true;
+    els.barcodeSavedList.innerHTML = '';
+    return;
+  }
+
+  els.barcodeSavedSection.hidden = false;
+  els.barcodeSavedList.innerHTML = '';
+  for (const item of items.slice(0, 30)) {
+    const row = document.createElement('div');
+    row.className = 'barcode-saved-row';
+
+    const info = document.createElement('div');
+    info.className = 'barcode-saved-info';
+    const nameEl = document.createElement('div');
+    nameEl.className = 'barcode-saved-name';
+    nameEl.textContent = item.name;
+    const metaEl = document.createElement('div');
+    metaEl.className = 'barcode-saved-meta tabular';
+    metaEl.textContent = `${item.calories} kcal ・ ${item.unitLabel}`;
+    info.append(nameEl, metaEl);
+
+    const actions = document.createElement('div');
+    actions.className = 'barcode-saved-actions';
+
+    const btnAdd = document.createElement('button');
+    btnAdd.type = 'button';
+    btnAdd.className = 'btn btn-secondary btn-sm';
+    btnAdd.textContent = '追加';
+    btnAdd.addEventListener('click', () => {
+      const dish = instantiateDishFromSavedBarcode(item);
+      addBarcodeDishToSession(
+        dish,
+        `「${dish.name}」を追加しました（記憶済み・${item.calories} kcal）`
+      );
+    });
+
+    const btnDel = document.createElement('button');
+    btnDel.type = 'button';
+    btnDel.className = 'btn-text btn-danger-text';
+    btnDel.setAttribute('aria-label', `${item.name}の記憶を削除`);
+    btnDel.textContent = '削除';
+    btnDel.addEventListener('click', () => deleteUserBarcode(item, btnDel));
+
+    actions.append(btnAdd, btnDel);
+    row.append(info, actions);
+    els.barcodeSavedList.appendChild(row);
+  }
+}
 
 function stopBarcodeCamera() {
   if (barcodeDetectTimer) {
@@ -2060,7 +2404,22 @@ function stopBarcodeCamera() {
 function closeBarcodeModal() {
   stopBarcodeCamera();
   isLookingUpBarcode = false;
+  pendingBarcodeIssue = null;
   els.barcodeModal.hidden = true;
+}
+
+function showBarcodeIssue({ barcode, message, previewText = '', productNameHint = '', rawDish = null }) {
+  pendingBarcodeIssue = { barcode, productNameHint, rawDish };
+  els.barcodeNotfoundMsg.textContent = message;
+  if (previewText) {
+    els.barcodeIssuePreview.textContent = previewText;
+    els.barcodeIssuePreview.hidden = false;
+  } else {
+    els.barcodeIssuePreview.textContent = '';
+    els.barcodeIssuePreview.hidden = true;
+  }
+  els.btnBarcodeUseRaw.hidden = !rawDish;
+  els.barcodeNotfoundBox.hidden = false;
 }
 
 async function lookupBarcode(rawCode) {
@@ -2070,14 +2429,27 @@ async function lookupBarcode(rawCode) {
     return;
   }
   if (!auth.currentUser || state.authPhase !== 'approved' || isLookingUpBarcode) return;
+
+  // 1. Check user's Firestore barcode cache first (instant & works offline)
+  const cached = state.userBarcodesByCode[code];
+  if (cached) {
+    const dish = instantiateDishFromSavedBarcode(cached);
+    addBarcodeDishToSession(
+      dish,
+      `「${dish.name}」を追加しました（記憶済み・${cached.calories} kcal）`
+    );
+    return;
+  }
+
   if (!navigator.onLine) {
     els.barcodeStatus.textContent =
-      'オフラインのためバーコード検索はできません。料理名検索から追加してください';
+      'オフラインのため未記憶のバーコードは検索できません。記憶済みの商品か料理名検索から追加してください';
     return;
   }
 
   isLookingUpBarcode = true;
   stopBarcodeCamera();
+  pendingBarcodeIssue = null;
   els.barcodeManualInput.value = code;
   els.barcodeNotfoundBox.hidden = true;
   els.barcodeStatus.textContent = `商品情報を検索しています… (${code})`;
@@ -2103,37 +2475,43 @@ async function lookupBarcode(rawCode) {
 
     const data = await res.json().catch(() => ({ found: false }));
     if (res.ok && data.found && data.dish) {
-      state.currentSession.dishes.push(data.dish);
-      state.currentSession.isSaved = false;
-      state.currentSession.customAiAdvice = null;
-      if (!state.currentSession.mealTitle) {
-        state.currentSession.mealTitle = data.dish.name.slice(0, 120);
-      } else if (!state.currentSession.mealTitle.includes(data.dish.name)) {
-        state.currentSession.mealTitle = `${state.currentSession.mealTitle}、${data.dish.name}`.slice(
-          0,
-          120
-        );
-      }
-      if (state.activeScope === 'daily') {
-        state.activeScope = 'meal';
-        syncUrlState();
-      }
-      closeBarcodeModal();
-      renderAll();
-      scheduleAutoSave(0);
       const kcal = Math.round(data.dish.baseNutrients?.calories || 0);
-      const note = data.estimated
-        ? '（栄養価推定）'
-        : data.calorieCorrected
-          ? '（PFCからカロリー自動補正）'
-          : '';
-      showToast(`「${data.dish.name}」を追加し、自動保存しました（${kcal} kcal）${note}`);
+
+      if (data.missingNutrition) {
+        els.barcodeStatus.textContent = '栄養成分が未登録のため、成分表示ラベルを撮影してください';
+        showBarcodeIssue({
+          barcode: code,
+          productNameHint: data.dish.name,
+          message: `「${data.dish.name}」はOpen Food Factsに栄養成分が未登録です。成分表示を撮ると次からはバーコードだけで追加できます。`
+        });
+        return;
+      }
+
+      if (data.dataQualityWarning) {
+        const n = data.dish.baseNutrients || {};
+        els.barcodeStatus.textContent = '登録データに異常の可能性があります';
+        showBarcodeIssue({
+          barcode: code,
+          productNameHint: data.dish.name,
+          rawDish: data.dish,
+          message: `「${data.dish.name}」のOpen Food Factsデータに異常の可能性があります（${data.dataQualityWarning}）。成分表示ラベルを撮って記憶することをおすすめします。`,
+          previewText: `登録値: ${kcal} kcal / P ${Number(n.protein || 0).toFixed(1)}g  F ${Number(n.fat || 0).toFixed(1)}g  C ${Number(n.carbs || 0).toFixed(1)}g`
+        });
+        return;
+      }
+
+      addBarcodeDishToSession(
+        data.dish,
+        `「${data.dish.name}」を追加し、自動保存しました（${kcal} kcal）`
+      );
       return;
     }
 
     els.barcodeStatus.textContent = '別のバーコードを入力するか、成分表示を撮影してください';
-    els.barcodeNotfoundMsg.textContent = `バーコード（${code}）の商品データが見つかりませんでした。パッケージの栄養成分表示を撮影するとAIが読み取れます。`;
-    els.barcodeNotfoundBox.hidden = false;
+    showBarcodeIssue({
+      barcode: code,
+      message: `バーコード（${code}）の商品データが見つかりませんでした。パッケージの栄養成分表示を撮ると次からはバーコードだけで追加できます。`
+    });
   } catch (err) {
     console.error('Barcode lookup error:', err);
     els.barcodeStatus.textContent = '検索に失敗しました。通信状況を確認して再度お試しください';
@@ -2146,12 +2524,16 @@ async function lookupBarcode(rawCode) {
 async function openBarcodeModal() {
   if (!auth.currentUser || state.authPhase !== 'approved') return;
 
+  pendingBarcodeIssue = null;
   els.barcodeModal.hidden = false;
   els.barcodeNotfoundBox.hidden = true;
+  els.barcodeIssuePreview.hidden = true;
+  els.btnBarcodeUseRaw.hidden = true;
   els.barcodeManualInput.value = '';
   els.barcodeStatus.textContent = 'カメラを起動しています…';
   els.barcodeVideoWrap.hidden = false;
   isLookingUpBarcode = false;
+  renderSavedBarcodesList();
 
   if (!navigator.mediaDevices?.getUserMedia) {
     els.barcodeVideoWrap.hidden = true;
@@ -2234,8 +2616,23 @@ els.barcodeManualForm.addEventListener('submit', (e) => {
   lookupBarcode(els.barcodeManualInput.value);
 });
 els.btnBarcodePhotoLabel.addEventListener('click', () => {
+  const capture = pendingBarcodeIssue
+    ? {
+        barcode: pendingBarcodeIssue.barcode,
+        productNameHint: pendingBarcodeIssue.productNameHint || ''
+      }
+    : null;
   closeBarcodeModal();
-  openCameraModal();
+  openCameraModal(capture);
+});
+els.btnBarcodeUseRaw.addEventListener('click', () => {
+  const rawDish = pendingBarcodeIssue?.rawDish;
+  if (!rawDish) return;
+  const kcal = Math.round(rawDish.baseNutrients?.calories || 0);
+  addBarcodeDishToSession(
+    rawDish,
+    `「${rawDish.name}」を追加し、自動保存しました（${kcal} kcal）`
+  );
 });
 
 function updateSearchDropdown(queryText) {

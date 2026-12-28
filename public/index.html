@@ -133,6 +133,7 @@
 
             <input id="file-input-gallery" type="file" accept="image/*" multiple hidden />
             <input id="file-input-camera" type="file" accept="image/*" capture="environment" hidden />
+            <input id="file-input-barcode-label" type="file" accept="image/*" capture="environment" hidden />
 
             <div class="action-row action-row-3">
               <button id="btn-trigger-camera" type="button" class="btn btn-primary">写真を撮る</button>
@@ -386,9 +387,15 @@
 
         <div id="barcode-notfound-box" class="barcode-notfound" hidden>
           <p id="barcode-notfound-msg" class="barcode-notfound-msg"></p>
-          <button id="btn-barcode-photo-label" type="button" class="btn btn-primary btn-full">
-            成分表示・パッケージを撮る
-          </button>
+          <p id="barcode-issue-preview" class="barcode-issue-preview tabular" hidden></p>
+          <div class="barcode-issue-actions">
+            <button id="btn-barcode-photo-label" type="button" class="btn btn-primary btn-full">
+              成分表示ラベルを撮って記憶
+            </button>
+            <button id="btn-barcode-use-raw" type="button" class="btn btn-secondary btn-full" hidden>
+              このまま追加する
+            </button>
+          </div>
         </div>
 
         <form id="barcode-manual-form" class="barcode-manual-form">
@@ -407,6 +414,11 @@
             </div>
           </div>
         </form>
+
+        <section id="barcode-saved-section" class="barcode-saved-section" hidden>
+          <h3 class="sub-heading">記憶済みの商品</h3>
+          <div id="barcode-saved-list" class="barcode-saved-list"></div>
+        </section>
       </div>
     </div>
   </div>

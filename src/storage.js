@@ -18,10 +18,70 @@ export function setSaveStateListener(fn) {
   onSaveStateChange = typeof fn === 'function' ? fn : () => {};
 }
 
-// ==========================================================================
-// Meal Log Auto-Save & Deletion
-// ==========================================================================
+// Shared Firestore write helper: avoids awaiting while offline (persistentLocalCache)
+// and recovers from create/update races on immutable createdAt fields.
+async function upsertOwnerDoc({ ref, docId, knownSet, alreadyExists, createPayload, updatePayload, path }) {
+  if (!alreadyExists) knownSet.add(docId);
+  const writePromise = alreadyExists ? updateDoc(ref, updatePayload) : setDoc(ref, createPayload);
 
+  if (!navigator.onLine) {
+    writePromise.catch((err) => {
+      if (!alreadyExists) knownSet.delete(docId);
+      handleFirestoreError(err, alreadyExists ? OperationType.UPDATE : OperationType.CREATE, path);
+    });
+    return true;
+  }
+
+  try {
+    await writePromise;
+    knownSet.add(docId);
+    return true;
+  } catch (err) {
+    if (!alreadyExists && err?.code === 'permission-denied') {
+      try {
+        await updateDoc(ref, updatePayload);
+        knownSet.add(docId);
+        return true;
+      } catch (retryErr) {
+        err = retryErr;
+      }
+    } else if (alreadyExists && err?.code === 'not-found') {
+      try {
+        await setDoc(ref, createPayload);
+        knownSet.add(docId);
+        return true;
+      } catch (retryErr) {
+        err = retryErr;
+      }
+    }
+    if (!alreadyExists) knownSet.delete(docId);
+    handleFirestoreError(err, alreadyExists ? OperationType.UPDATE : OperationType.CREATE, path);
+    return false;
+  }
+}
+
+async function deleteDocOfflineSafe({ ref, docId, knownSet, path, onFinally }) {
+  const delPromise = deleteDoc(ref);
+  if (!navigator.onLine) {
+    delPromise
+      .catch((err) => handleFirestoreError(err, OperationType.DELETE, path))
+      .finally(() => onFinally?.());
+    knownSet.delete(docId);
+    return { ok: true, offline: true };
+  }
+  try {
+    await delPromise;
+    knownSet.delete(docId);
+    return { ok: true, offline: false };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+    return { ok: false, offline: false };
+  } finally {
+    onFinally?.();
+  }
+}
+
+// Meal log auto-save queue
 let isSavingMeal = false;
 let autoSaveTimer = null;
 let pendingSaveContext = null;
@@ -85,7 +145,7 @@ export function scheduleAutoSave(delayMs = 0) {
 export async function saveMealContext(ctx) {
   const user = auth.currentUser;
   if (!user || state.authPhase !== 'approved') return;
-  if (!ctx?.session?.dishes || ctx.session.dishes.length === 0) return;
+  if (!ctx?.session?.dishes?.length) return;
 
   if (isSavingMeal) {
     queuedSaveContext = ctx;
@@ -102,18 +162,12 @@ export async function saveMealContext(ctx) {
 
   const slotObj = MEAL_SLOTS.find((s) => s.id === ctx.mealType) || MEAL_SLOTS[1];
   const docId = `${user.uid}_${ctx.dateKey}_${ctx.mealType}`;
-  const logPath = `mealLogs/${docId}`;
   const alreadyExists =
     Boolean(state.logsByDate[ctx.dateKey]?.[ctx.mealType]) || knownSavedDocIds.has(docId);
 
   const totals = sumNutrients(ctx.session.dishes);
   const mealTargets = computeTargets(ctx.profile, 'meal', ctx.mealType);
-  const mealEval = evaluateNutrition(totals, mealTargets, {
-    scope: 'meal',
-    goal: ctx.profile.goal
-  });
-
-  const safeTitle = ((ctx.session.mealTitle || '').trim() || `${slotObj.label}の記録`).slice(0, 120);
+  const mealEval = evaluateNutrition(totals, mealTargets, { scope: 'meal', goal: ctx.profile.goal });
 
   const thumbUrls = [];
   let thumbBytes = 2;
@@ -124,13 +178,11 @@ export async function saveMealContext(ctx) {
     thumbUrls.push(candidate);
     thumbBytes += candidate.length + 4;
   }
-  const safeThumb = thumbUrls[0] || PHOTO_PLACEHOLDER;
-  const photosJson = JSON.stringify(thumbUrls);
 
-  const mutableFields = {
-    mealTitle: safeTitle,
-    imageUrl: safeThumb,
-    photosJson,
+  const updatePayload = {
+    mealTitle: ((ctx.session.mealTitle || '').trim() || `${slotObj.label}の記録`).slice(0, 120),
+    imageUrl: thumbUrls[0] || PHOTO_PLACEHOLDER,
+    photosJson: JSON.stringify(thumbUrls),
     dishesJson,
     totalCalories: clampNumber(Math.round(totals.calories), 0, 10000),
     totalProtein: clampNumber(Number(totals.protein.toFixed(1)), 0, 1000),
@@ -139,88 +191,41 @@ export async function saveMealContext(ctx) {
     healthScore: clampNumber(Math.round(mealEval.score), 0, 100),
     updatedAt: serverTimestamp()
   };
-  const createPayload = {
-    ownerId: user.uid,
-    dateKey: ctx.dateKey,
-    mealType: ctx.mealType,
-    ...mutableFields,
-    createdAt: serverTimestamp()
-  };
 
   isSavingMeal = true;
-  if (state.todayKey === ctx.dateKey && state.activeMealType === ctx.mealType) {
+  const isActiveSlot = () => state.todayKey === ctx.dateKey && state.activeMealType === ctx.mealType;
+  if (isActiveSlot()) {
     state.saveState = 'saving';
     onSaveStateChange();
   }
 
-  const logRef = doc(db, 'mealLogs', docId);
-  if (!alreadyExists) knownSavedDocIds.add(docId);
-  const writePromise = alreadyExists ? updateDoc(logRef, mutableFields) : setDoc(logRef, createPayload);
-
-  // With Firestore persistentLocalCache, awaiting writes while offline hangs until reconnect.
-  if (!navigator.onLine) {
-    writePromise.catch((err) => {
-      if (!alreadyExists) knownSavedDocIds.delete(docId);
-      handleFirestoreError(err, alreadyExists ? OperationType.UPDATE : OperationType.CREATE, logPath);
-    });
-    if (state.todayKey === ctx.dateKey && state.activeMealType === ctx.mealType) {
-      state.currentSession.isSaved = true;
-      state.saveState = 'saved';
-      onSaveStateChange();
-    }
-    isSavingMeal = false;
-    if (queuedSaveContext) {
-      const next = queuedSaveContext;
-      queuedSaveContext = null;
-      saveMealContext(next);
-    }
-    return;
-  }
-
   try {
-    await writePromise;
-    knownSavedDocIds.add(docId);
-    if (state.todayKey === ctx.dateKey && state.activeMealType === ctx.mealType) {
-      state.currentSession.isSaved = true;
-      state.saveState = 'saved';
-      onSaveStateChange();
-    }
-  } catch (err) {
-    // Recover from cross-device or initial-snapshot race between create and update
-    let recovered = false;
-    if (!alreadyExists && err?.code === 'permission-denied') {
-      try {
-        await updateDoc(logRef, mutableFields);
-        knownSavedDocIds.add(docId);
-        recovered = true;
-      } catch (retryErr) {
-        err = retryErr;
-      }
-    } else if (alreadyExists && err?.code === 'not-found') {
-      try {
-        await setDoc(logRef, createPayload);
-        knownSavedDocIds.add(docId);
-        recovered = true;
-      } catch (retryErr) {
-        err = retryErr;
-      }
-    }
+    const ok = await upsertOwnerDoc({
+      ref: doc(db, 'mealLogs', docId),
+      docId,
+      knownSet: knownSavedDocIds,
+      alreadyExists,
+      updatePayload,
+      createPayload: {
+        ownerId: user.uid,
+        dateKey: ctx.dateKey,
+        mealType: ctx.mealType,
+        ...updatePayload,
+        createdAt: serverTimestamp()
+      },
+      path: `mealLogs/${docId}`
+    });
 
-    if (recovered) {
-      if (state.todayKey === ctx.dateKey && state.activeMealType === ctx.mealType) {
+    if (isActiveSlot()) {
+      if (ok) {
         state.currentSession.isSaved = true;
         state.saveState = 'saved';
-        onSaveStateChange();
-      }
-    } else {
-      if (!alreadyExists) knownSavedDocIds.delete(docId);
-      if (state.todayKey === ctx.dateKey && state.activeMealType === ctx.mealType) {
+      } else {
         state.saveState = 'error';
-        onSaveStateChange();
       }
-      showToast('自動保存に失敗しました。「再試行」を押してください');
-      handleFirestoreError(err, alreadyExists ? OperationType.UPDATE : OperationType.CREATE, logPath);
+      onSaveStateChange();
     }
+    if (!ok) showToast('自動保存に失敗しました。「再試行」を押してください');
   } finally {
     isSavingMeal = false;
     if (queuedSaveContext) {
@@ -237,27 +242,24 @@ export async function deleteCurrentMeal(onAfterDelete) {
   cancelPendingAutoSave();
   const slotObj = MEAL_SLOTS.find((s) => s.id === state.activeMealType) || MEAL_SLOTS[1];
   const docId = `${user.uid}_${state.todayKey}_${state.activeMealType}`;
-  const deletePromise = deleteDoc(doc(db, 'mealLogs', docId));
-  if (!navigator.onLine) {
-    deletePromise.catch((err) => handleFirestoreError(err, OperationType.DELETE, `mealLogs/${docId}`));
-    knownSavedDocIds.delete(docId);
-    state.currentSession = createEmptySession();
-    state.saveState = 'idle';
-    onAfterDelete();
-    showToast(`${slotObj.label}の記録を削除しました（接続時に同期）`);
+  const res = await deleteDocOfflineSafe({
+    ref: doc(db, 'mealLogs', docId),
+    docId,
+    knownSet: knownSavedDocIds,
+    path: `mealLogs/${docId}`
+  });
+  if (!res.ok) {
+    showToast('削除に失敗しました');
     return;
   }
-  try {
-    await deletePromise;
-    knownSavedDocIds.delete(docId);
-    state.currentSession = createEmptySession();
-    state.saveState = 'idle';
-    onAfterDelete();
-    showToast(`${slotObj.label}の記録を削除しました`);
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, `mealLogs/${docId}`);
-    showToast('削除に失敗しました');
-  }
+  state.currentSession = createEmptySession();
+  state.saveState = 'idle';
+  onAfterDelete();
+  showToast(
+    res.offline
+      ? `${slotObj.label}の記録を削除しました（接続時に同期）`
+      : `${slotObj.label}の記録を削除しました`
+  );
 }
 
 export async function saveUserGoalProfile({ goal, gender, targetCalories }) {
@@ -287,10 +289,7 @@ export async function saveUserGoalProfile({ goal, gender, targetCalories }) {
   }
 }
 
-// ==========================================================================
-// User Barcode Cache Persistence (Firestore userBarcodes)
-// ==========================================================================
-
+// User barcode cache persistence
 const deletingBarcodeIds = new Set();
 
 export function instantiateDishFromSavedBarcode(item) {
@@ -315,10 +314,8 @@ export async function saveUserBarcode(barcode, dish) {
 
   const cleanNutrients = sanitizeNutrientMap(dish.baseNutrients);
   const docId = `${user.uid}_${code}`;
-  const ref = doc(db, 'userBarcodes', docId);
   const alreadyExists = Boolean(state.userBarcodesByCode[code]) || knownBarcodeDocIds.has(docId);
-
-  const mutableFields = {
+  const updatePayload = {
     name: String(dish.name || `商品 (${code})`).trim().slice(0, 80) || `商品 (${code})`,
     category: String(dish.category || '市販食品').trim().slice(0, 40) || '市販食品',
     unitLabel: String(dish.unitLabel || '1個').trim().slice(0, 40) || '1個',
@@ -327,58 +324,21 @@ export async function saveUserBarcode(barcode, dish) {
     source: 'label_photo',
     updatedAt: serverTimestamp()
   };
-  const createPayload = {
-    ownerId: user.uid,
-    barcode: code,
-    ...mutableFields,
-    createdAt: serverTimestamp()
-  };
 
-  if (!alreadyExists) knownBarcodeDocIds.add(docId);
-  const writePromise = alreadyExists ? updateDoc(ref, mutableFields) : setDoc(ref, createPayload);
-
-  if (!navigator.onLine) {
-    writePromise.catch((err) => {
-      if (!alreadyExists) knownBarcodeDocIds.delete(docId);
-      handleFirestoreError(
-        err,
-        alreadyExists ? OperationType.UPDATE : OperationType.CREATE,
-        `userBarcodes/${docId}`
-      );
-    });
-    return true;
-  }
-
-  try {
-    await writePromise;
-    knownBarcodeDocIds.add(docId);
-    return true;
-  } catch (err) {
-    if (!alreadyExists && err?.code === 'permission-denied') {
-      try {
-        await updateDoc(ref, mutableFields);
-        knownBarcodeDocIds.add(docId);
-        return true;
-      } catch (retryErr) {
-        err = retryErr;
-      }
-    } else if (alreadyExists && err?.code === 'not-found') {
-      try {
-        await setDoc(ref, createPayload);
-        knownBarcodeDocIds.add(docId);
-        return true;
-      } catch (retryErr) {
-        err = retryErr;
-      }
-    }
-    if (!alreadyExists) knownBarcodeDocIds.delete(docId);
-    handleFirestoreError(
-      err,
-      alreadyExists ? OperationType.UPDATE : OperationType.CREATE,
-      `userBarcodes/${docId}`
-    );
-    return false;
-  }
+  return upsertOwnerDoc({
+    ref: doc(db, 'userBarcodes', docId),
+    docId,
+    knownSet: knownBarcodeDocIds,
+    alreadyExists,
+    updatePayload,
+    createPayload: {
+      ownerId: user.uid,
+      barcode: code,
+      ...updatePayload,
+      createdAt: serverTimestamp()
+    },
+    path: `userBarcodes/${docId}`
+  });
 }
 
 export async function deleteUserBarcode(item, btnEl = null) {
@@ -392,24 +352,21 @@ export async function deleteUserBarcode(item, btnEl = null) {
   deletingBarcodeIds.add(docId);
   if (btnEl) btnEl.disabled = true;
 
-  const delPromise = deleteDoc(doc(db, 'userBarcodes', docId));
-  if (!navigator.onLine) {
-    delPromise
-      .catch((err) => handleFirestoreError(err, OperationType.DELETE, `userBarcodes/${docId}`))
-      .finally(() => deletingBarcodeIds.delete(docId));
-    knownBarcodeDocIds.delete(docId);
-    showToast(`「${item.name}」の記憶を削除しました（接続時に同期）`);
+  const res = await deleteDocOfflineSafe({
+    ref: doc(db, 'userBarcodes', docId),
+    docId,
+    knownSet: knownBarcodeDocIds,
+    path: `userBarcodes/${docId}`,
+    onFinally: () => deletingBarcodeIds.delete(docId)
+  });
+  if (!res.ok) {
+    if (btnEl) btnEl.disabled = false;
+    showToast('削除に失敗しました');
     return;
   }
-  try {
-    await delPromise;
-    knownBarcodeDocIds.delete(docId);
-    showToast(`「${item.name}」の記憶を削除しました`);
-  } catch (err) {
-    if (btnEl) btnEl.disabled = false;
-    handleFirestoreError(err, OperationType.DELETE, `userBarcodes/${docId}`);
-    showToast('削除に失敗しました');
-  } finally {
-    deletingBarcodeIds.delete(docId);
-  }
+  showToast(
+    res.offline
+      ? `「${item.name}」の記憶を削除しました（接続時に同期）`
+      : `「${item.name}」の記憶を削除しました`
+  );
 }

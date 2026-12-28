@@ -1,4 +1,4 @@
-const CACHE_NAME = 'spoon-app-shell-v5';
+const CACHE_NAME = 'spoon-app-shell-v6';
 const APP_SHELL_URLS = [
   '/',
   '/index.html',

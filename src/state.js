@@ -3,7 +3,7 @@ import { NUTRIENT_DEFS, MEAL_SLOTS } from '../shared/nutritionData.js';
 export const PHOTO_PLACEHOLDER = '/assets/photo-placeholder.svg';
 export const MAX_PHOTOS_PER_MEAL = 5;
 
-export const NUTRIENT_MAX_BOUNDS = {
+const NUTRIENT_MAX_BOUNDS = {
   calories: 10000,
   protein: 1000,
   fat: 1000,
@@ -31,8 +31,7 @@ export function isSafeImageSrc(url) {
 
 export function clampNumber(val, min, max) {
   const n = Number(val);
-  if (!Number.isFinite(n)) return min;
-  return Math.max(min, Math.min(max, n));
+  return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : min;
 }
 
 export function sanitizeNutrientMap(raw) {
@@ -86,20 +85,18 @@ export function createEmptySession() {
 }
 
 export function loadSavedIntoSession(saved) {
-  let urls = [];
-  if (Array.isArray(saved.photos) && saved.photos.length > 0) {
-    urls = saved.photos.filter((u) => isSafeImageSrc(u) && u !== PHOTO_PLACEHOLDER);
-  }
+  let urls = Array.isArray(saved.photos)
+    ? saved.photos.filter((u) => isSafeImageSrc(u) && u !== PHOTO_PLACEHOLDER)
+    : [];
   if (urls.length === 0 && isSafeImageSrc(saved.imageUrl) && saved.imageUrl !== PHOTO_PLACEHOLDER) {
     urls = [saved.imageUrl];
   }
-  const photos = urls.slice(0, MAX_PHOTOS_PER_MEAL).map((url, idx) => ({
-    id: `saved_photo_${idx}_${Date.now()}`,
-    imageUrl: url,
-    thumbnailUrl: url
-  }));
   return {
-    photos,
+    photos: urls.slice(0, MAX_PHOTOS_PER_MEAL).map((url, idx) => ({
+      id: `saved_photo_${idx}_${Date.now()}`,
+      imageUrl: url,
+      thumbnailUrl: url
+    })),
     activePhotoIndex: 0,
     mealTitle: saved.mealTitle || '',
     isFallback: false,
@@ -116,31 +113,28 @@ function readInitialUrlState() {
   const dateKey = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) && rawDate <= today ? rawDate : today;
   const rawMeal = params.get('meal');
   const validMeals = new Set(MEAL_SLOTS.map((s) => s.id));
-  const activeMealType = validMeals.has(rawMeal) ? rawMeal : 'lunch';
-  const rawScope = params.get('scope');
-  const activeScope = rawScope === 'daily' ? 'daily' : 'meal';
-  return { dateKey, activeMealType, activeScope };
+  return {
+    dateKey,
+    activeMealType: validMeals.has(rawMeal) ? rawMeal : 'lunch',
+    activeScope: params.get('scope') === 'daily' ? 'daily' : 'meal'
+  };
 }
 
 const initialUrl = readInitialUrlState();
 
 export const state = {
   visionEnabled: false,
-  authPhase: 'loading', // 'loading' | 'signed_out' | 'unapproved' | 'pending' | 'revoked' | 'approved'
+  authPhase: 'loading',
   currentUser: null,
   isAdmin: false,
   todayKey: initialUrl.dateKey,
-  profile: {
-    goal: 'lose',
-    gender: 'female',
-    targetCalories: 1650
-  },
+  profile: { goal: 'lose', gender: 'female', targetCalories: 1650 },
   logsByDate: {},
   userBarcodesByCode: {},
   userBarcodesList: [],
   activeMealType: initialUrl.activeMealType,
   activeScope: initialUrl.activeScope,
-  saveState: 'idle', // 'idle' | 'saving' | 'saved' | 'error'
+  saveState: 'idle',
   currentSession: createEmptySession(),
   adminRequests: [],
   adminAllowedUsers: [],
@@ -150,150 +144,135 @@ export const state = {
 export const knownSavedDocIds = new Set();
 export const knownBarcodeDocIds = new Set();
 
+const $ = (id) => document.getElementById(id);
+
 export const els = {
-  // Header
-  offlineBadge: document.getElementById('offline-badge'),
-  btnOpenMembers: document.getElementById('btn-open-members'),
-  pendingRequestsBadge: document.getElementById('pending-requests-badge'),
-  btnOpenGoal: document.getElementById('btn-open-goal'),
-  userAccountPill: document.getElementById('user-account-pill'),
-  userDisplayName: document.getElementById('user-display-name'),
-  btnSignout: document.getElementById('btn-signout'),
+  offlineBadge: $('offline-badge'),
+  btnOpenMembers: $('btn-open-members'),
+  pendingRequestsBadge: $('pending-requests-badge'),
+  btnOpenGoal: $('btn-open-goal'),
+  userAccountPill: $('user-account-pill'),
+  userDisplayName: $('user-display-name'),
+  btnSignout: $('btn-signout'),
 
-  // Top-level views
-  authLoadingView: document.getElementById('auth-loading-view'),
-  accessGateView: document.getElementById('access-gate-view'),
-  appWorkspace: document.getElementById('app-workspace'),
+  authLoadingView: $('auth-loading-view'),
+  accessGateView: $('access-gate-view'),
+  appWorkspace: $('app-workspace'),
 
-  // Gate
-  gateTitle: document.getElementById('gate-title'),
-  gateDescription: document.getElementById('gate-description'),
-  gateAccountEmail: document.getElementById('gate-account-email'),
-  btnGoogleSignin: document.getElementById('btn-google-signin'),
-  btnRequestAccess: document.getElementById('btn-request-access'),
-  btnRecheckAccess: document.getElementById('btn-recheck-access'),
-  btnGateSignout: document.getElementById('btn-gate-signout'),
-  openInBrowserLink: document.getElementById('open-in-browser-link'),
+  gateTitle: $('gate-title'),
+  gateDescription: $('gate-description'),
+  gateAccountEmail: $('gate-account-email'),
+  btnGoogleSignin: $('btn-google-signin'),
+  btnRequestAccess: $('btn-request-access'),
+  btnRecheckAccess: $('btn-recheck-access'),
+  btnGateSignout: $('btn-gate-signout'),
+  openInBrowserLink: $('open-in-browser-link'),
 
-  // Daily Bar
-  btnPrevDay: document.getElementById('btn-prev-day'),
-  todayDateBadge: document.getElementById('today-date-badge'),
-  datePicker: document.getElementById('date-picker'),
-  btnNextDay: document.getElementById('btn-next-day'),
-  btnBackToday: document.getElementById('btn-back-today'),
-  dailyLoggedKcal: document.getElementById('daily-logged-kcal'),
-  dailyTargetKcal: document.getElementById('daily-target-kcal'),
-  mealSlotsBar: document.getElementById('meal-slots-bar'),
-  loggedDatesStrip: document.getElementById('logged-dates-strip'),
+  btnPrevDay: $('btn-prev-day'),
+  todayDateBadge: $('today-date-badge'),
+  datePicker: $('date-picker'),
+  btnNextDay: $('btn-next-day'),
+  btnBackToday: $('btn-back-today'),
+  dailyLoggedKcal: $('daily-logged-kcal'),
+  dailyTargetKcal: $('daily-target-kcal'),
+  mealSlotsBar: $('meal-slots-bar'),
+  loggedDatesStrip: $('logged-dates-strip'),
 
-  // Left Column
-  photoExceptionBadge: document.getElementById('photo-exception-badge'),
-  mealPhotoImg: document.getElementById('meal-photo-img'),
-  scanOverlay: document.getElementById('scan-overlay'),
-  scanOverlayLabel: document.getElementById('scan-overlay-label'),
-  photoThumbsStrip: document.getElementById('photo-thumbs-strip'),
-  photoMealTitle: document.getElementById('photo-meal-title'),
-  fileInputGallery: document.getElementById('file-input-gallery'),
-  fileInputCamera: document.getElementById('file-input-camera'),
-  fileInputBarcodeLabel: document.getElementById('file-input-barcode-label'),
-  btnTriggerCamera: document.getElementById('btn-trigger-camera'),
-  btnTriggerUpload: document.getElementById('btn-trigger-upload'),
-  btnTriggerBarcode: document.getElementById('btn-trigger-barcode'),
-  dishCountCaption: document.getElementById('dish-count-caption'),
-  dishList: document.getElementById('dish-list'),
-  dishSearchInput: document.getElementById('dish-search-input'),
-  searchResultsDropdown: document.getElementById('search-results-dropdown'),
-  saveFooterRow: document.getElementById('save-footer-row'),
-  saveStatusText: document.getElementById('save-status-text'),
-  btnRetrySave: document.getElementById('btn-retry-save'),
-  btnDeleteMeal: document.getElementById('btn-delete-meal'),
+  photoExceptionBadge: $('photo-exception-badge'),
+  mealPhotoImg: $('meal-photo-img'),
+  scanOverlay: $('scan-overlay'),
+  scanOverlayLabel: $('scan-overlay-label'),
+  photoThumbsStrip: $('photo-thumbs-strip'),
+  photoMealTitle: $('photo-meal-title'),
+  fileInputGallery: $('file-input-gallery'),
+  fileInputCamera: $('file-input-camera'),
+  fileInputBarcodeLabel: $('file-input-barcode-label'),
+  btnTriggerCamera: $('btn-trigger-camera'),
+  btnTriggerUpload: $('btn-trigger-upload'),
+  btnTriggerBarcode: $('btn-trigger-barcode'),
+  dishCountCaption: $('dish-count-caption'),
+  dishList: $('dish-list'),
+  dishSearchInput: $('dish-search-input'),
+  searchResultsDropdown: $('search-results-dropdown'),
+  saveFooterRow: $('save-footer-row'),
+  saveStatusText: $('save-status-text'),
+  btnRetrySave: $('btn-retry-save'),
+  btnDeleteMeal: $('btn-delete-meal'),
 
-  // Right Column
-  tabScopeMeal: document.getElementById('tab-scope-meal'),
-  tabScopeDaily: document.getElementById('tab-scope-daily'),
-  analysisEmptyState: document.getElementById('analysis-empty-state'),
-  analysisContent: document.getElementById('analysis-content'),
-  healthScoreNum: document.getElementById('health-score-num'),
-  adviceRankLabel: document.getElementById('advice-rank-label'),
-  advisorHeadline: document.getElementById('advisor-headline'),
-  adviceGoodText: document.getElementById('advice-good-text'),
-  adviceImproveText: document.getElementById('advice-improve-text'),
-  addonsBox: document.getElementById('addons-box'),
-  addonsList: document.getElementById('addons-list'),
-  pfcRatioReadout: document.getElementById('pfc-ratio-readout'),
-  pfcSegP: document.getElementById('pfc-seg-p'),
-  pfcSegF: document.getElementById('pfc-seg-f'),
-  pfcSegC: document.getElementById('pfc-seg-c'),
-  kpiProtein: document.getElementById('kpi-protein'),
-  kpiProteinSub: document.getElementById('kpi-protein-sub'),
-  kpiFat: document.getElementById('kpi-fat'),
-  kpiFatSub: document.getElementById('kpi-fat-sub'),
-  kpiCarbs: document.getElementById('kpi-carbs'),
-  kpiCarbsSub: document.getElementById('kpi-carbs-sub'),
-  nutrientRows: document.getElementById('nutrient-rows'),
+  tabScopeMeal: $('tab-scope-meal'),
+  tabScopeDaily: $('tab-scope-daily'),
+  analysisEmptyState: $('analysis-empty-state'),
+  analysisContent: $('analysis-content'),
+  healthScoreNum: $('health-score-num'),
+  adviceRankLabel: $('advice-rank-label'),
+  advisorHeadline: $('advisor-headline'),
+  adviceGoodText: $('advice-good-text'),
+  adviceImproveText: $('advice-improve-text'),
+  addonsBox: $('addons-box'),
+  addonsList: $('addons-list'),
+  pfcRatioReadout: $('pfc-ratio-readout'),
+  pfcSegP: $('pfc-seg-p'),
+  pfcSegF: $('pfc-seg-f'),
+  pfcSegC: $('pfc-seg-c'),
+  kpiProtein: $('kpi-protein'),
+  kpiProteinSub: $('kpi-protein-sub'),
+  kpiFat: $('kpi-fat'),
+  kpiFatSub: $('kpi-fat-sub'),
+  kpiCarbs: $('kpi-carbs'),
+  kpiCarbsSub: $('kpi-carbs-sub'),
+  nutrientRows: $('nutrient-rows'),
 
-  // Goal Modal
-  goalModal: document.getElementById('goal-modal'),
-  btnCloseGoal: document.getElementById('btn-close-goal'),
-  goalForm: document.getElementById('goal-form'),
-  selectGender: document.getElementById('select-gender'),
-  inputTargetKcal: document.getElementById('input-target-kcal'),
+  goalModal: $('goal-modal'),
+  btnCloseGoal: $('btn-close-goal'),
+  goalForm: $('goal-form'),
+  selectGender: $('select-gender'),
+  inputTargetKcal: $('input-target-kcal'),
 
-  // Members Modal (Admin)
-  membersModal: document.getElementById('members-modal'),
-  btnCloseMembers: document.getElementById('btn-close-members'),
-  pendingRequestsSection: document.getElementById('pending-requests-section'),
-  pendingRequestsList: document.getElementById('pending-requests-list'),
-  addMemberForm: document.getElementById('add-member-form'),
-  inputMemberEmail: document.getElementById('input-member-email'),
-  approvedMembersList: document.getElementById('approved-members-list'),
+  membersModal: $('members-modal'),
+  btnCloseMembers: $('btn-close-members'),
+  pendingRequestsSection: $('pending-requests-section'),
+  pendingRequestsList: $('pending-requests-list'),
+  addMemberForm: $('add-member-form'),
+  inputMemberEmail: $('input-member-email'),
+  approvedMembersList: $('approved-members-list'),
 
-  // Camera Modal
-  cameraModal: document.getElementById('camera-modal'),
-  btnCloseCamera: document.getElementById('btn-close-camera'),
-  cameraVideo: document.getElementById('camera-video'),
-  btnSnapPhoto: document.getElementById('btn-snap-photo'),
-  btnFallbackFile: document.getElementById('btn-fallback-file'),
+  cameraModal: $('camera-modal'),
+  btnCloseCamera: $('btn-close-camera'),
+  cameraVideo: $('camera-video'),
+  btnSnapPhoto: $('btn-snap-photo'),
+  btnFallbackFile: $('btn-fallback-file'),
 
-  // Barcode Modal
-  barcodeModal: document.getElementById('barcode-modal'),
-  btnCloseBarcode: document.getElementById('btn-close-barcode'),
-  barcodeVideoWrap: document.getElementById('barcode-video-wrap'),
-  barcodeVideo: document.getElementById('barcode-video'),
-  barcodeStatus: document.getElementById('barcode-status'),
-  barcodeNotfoundBox: document.getElementById('barcode-notfound-box'),
-  barcodeNotfoundMsg: document.getElementById('barcode-notfound-msg'),
-  barcodeIssuePreview: document.getElementById('barcode-issue-preview'),
-  btnBarcodePhotoLabel: document.getElementById('btn-barcode-photo-label'),
-  btnBarcodeUseRaw: document.getElementById('btn-barcode-use-raw'),
-  barcodeManualForm: document.getElementById('barcode-manual-form'),
-  barcodeManualInput: document.getElementById('barcode-manual-input'),
-  btnBarcodeSearch: document.getElementById('btn-barcode-search'),
-  barcodeSavedSection: document.getElementById('barcode-saved-section'),
-  barcodeSavedList: document.getElementById('barcode-saved-list'),
+  barcodeModal: $('barcode-modal'),
+  btnCloseBarcode: $('btn-close-barcode'),
+  barcodeVideoWrap: $('barcode-video-wrap'),
+  barcodeVideo: $('barcode-video'),
+  barcodeStatus: $('barcode-status'),
+  barcodeNotfoundBox: $('barcode-notfound-box'),
+  barcodeNotfoundMsg: $('barcode-notfound-msg'),
+  barcodeIssuePreview: $('barcode-issue-preview'),
+  btnBarcodePhotoLabel: $('btn-barcode-photo-label'),
+  btnBarcodeUseRaw: $('btn-barcode-use-raw'),
+  barcodeManualForm: $('barcode-manual-form'),
+  barcodeManualInput: $('barcode-manual-input'),
+  btnBarcodeSearch: $('btn-barcode-search'),
+  barcodeSavedSection: $('barcode-saved-section'),
+  barcodeSavedList: $('barcode-saved-list'),
 
-  toastBanner: document.getElementById('toast-banner')
+  toastBanner: $('toast-banner')
 };
 
 export function syncUrlState() {
   const params = new URLSearchParams();
-  const today = getTodayKey();
-  if (state.todayKey !== today) params.set('date', state.todayKey);
+  if (state.todayKey !== getTodayKey()) params.set('date', state.todayKey);
   if (state.activeMealType !== 'lunch') params.set('meal', state.activeMealType);
   if (state.activeScope !== 'meal') params.set('scope', state.activeScope);
   const qs = params.toString();
-  const nextUrl = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
-  window.history.replaceState(null, '', nextUrl);
+  window.history.replaceState(null, '', qs ? `${window.location.pathname}?${qs}` : window.location.pathname);
 }
 
 export function getTodayLog() {
   if (!state.logsByDate[state.todayKey]) {
-    state.logsByDate[state.todayKey] = {
-      breakfast: null,
-      lunch: null,
-      dinner: null,
-      snack: null
-    };
+    state.logsByDate[state.todayKey] = { breakfast: null, lunch: null, dinner: null, snack: null };
   }
   return state.logsByDate[state.todayKey];
 }

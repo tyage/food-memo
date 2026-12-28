@@ -14,6 +14,16 @@ import { renderAll } from './render.js';
 let cameraModalBarcodeContext = null;
 let activeLabelCaptureContext = null;
 
+function triggerFilePicker(capture, preferCamera = false) {
+  if (capture) {
+    activeLabelCaptureContext = capture;
+    els.fileInputBarcodeLabel.click();
+    return;
+  }
+  activeLabelCaptureContext = null;
+  (preferCamera ? els.fileInputCamera : els.fileInputGallery).click();
+}
+
 function prepareImageFile(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -31,19 +41,13 @@ function prepareImageFile(file) {
           canvas.height = h;
           const ctx = canvas.getContext('2d');
           ctx.drawImage(img, 0, 0, w, h);
-          return {
-            canvas,
-            ctx,
-            width: w,
-            height: h,
-            dataUrl: canvas.toDataURL('image/jpeg', quality)
-          };
+          return { ctx, width: w, height: h, dataUrl: canvas.toDataURL('image/jpeg', quality) };
         };
 
         const full = renderToCanvas(1024, 0.84);
         const thumb = renderToCanvas(360, 0.68);
-
         const sampleData = full.ctx.getImageData(0, 0, full.width, full.height).data;
+
         let greenPx = 0;
         let warmPx = 0;
         let brightPx = 0;
@@ -132,14 +136,16 @@ export async function handlePhotoFiles(fileList, barcodeCapture = null) {
             fileName: file.name || '',
             colorHint: prepared.colorHint,
             mealType: slotObj.label,
-            profile: state.profile
+            profile: state.profile,
+            ...(isBarcodeLabel
+              ? {
+                  barcodeContext: {
+                    barcode: barcodeCapture.barcode,
+                    productNameHint: barcodeCapture.productNameHint || ''
+                  }
+                }
+              : {})
           };
-          if (isBarcodeLabel) {
-            payload.barcodeContext = {
-              barcode: barcodeCapture.barcode,
-              productNameHint: barcodeCapture.productNameHint || ''
-            };
-          }
           const res = await fetch('/api/analyze', {
             method: 'POST',
             headers: {
@@ -240,25 +246,12 @@ export async function handlePhotoFiles(fileList, barcodeCapture = null) {
 
 export async function openCameraModal(barcodeCapture = null) {
   const capture = barcodeCapture?.barcode ? barcodeCapture : null;
-  const isTouchMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
-  if (isTouchMobile) {
-    if (capture) {
-      activeLabelCaptureContext = capture;
-      els.fileInputBarcodeLabel.click();
-    } else {
-      activeLabelCaptureContext = null;
-      els.fileInputCamera.click();
-    }
+  if (/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)) {
+    triggerFilePicker(capture, true);
     return;
   }
   if (!navigator.mediaDevices?.getUserMedia) {
-    if (capture) {
-      activeLabelCaptureContext = capture;
-      els.fileInputBarcodeLabel.click();
-    } else {
-      activeLabelCaptureContext = null;
-      els.fileInputGallery.click();
-    }
+    triggerFilePicker(capture, false);
     return;
   }
   try {
@@ -270,13 +263,7 @@ export async function openCameraModal(barcodeCapture = null) {
     els.cameraVideo.srcObject = state.cameraStream;
     els.cameraModal.hidden = false;
   } catch {
-    if (capture) {
-      activeLabelCaptureContext = capture;
-      els.fileInputBarcodeLabel.click();
-    } else {
-      activeLabelCaptureContext = null;
-      els.fileInputGallery.click();
-    }
+    triggerFilePicker(capture, false);
   }
 }
 
@@ -292,21 +279,12 @@ export function closeCameraModal() {
 
 export function initPhotoUI() {
   els.btnTriggerCamera.addEventListener('click', () => openCameraModal(null));
-  els.btnTriggerUpload.addEventListener('click', () => {
-    activeLabelCaptureContext = null;
-    els.fileInputGallery.click();
-  });
+  els.btnTriggerUpload.addEventListener('click', () => triggerFilePicker(null, false));
   els.btnCloseCamera.addEventListener('click', closeCameraModal);
   els.btnFallbackFile.addEventListener('click', () => {
     const capture = cameraModalBarcodeContext;
     closeCameraModal();
-    if (capture) {
-      activeLabelCaptureContext = capture;
-      els.fileInputBarcodeLabel.click();
-    } else {
-      activeLabelCaptureContext = null;
-      els.fileInputGallery.click();
-    }
+    triggerFilePicker(capture, false);
   });
 
   els.btnSnapPhoto.addEventListener('click', () => {
@@ -330,23 +308,17 @@ export function initPhotoUI() {
     );
   });
 
-  els.fileInputGallery.addEventListener('change', (e) => {
-    const files = e.target.files;
-    if (files && files.length > 0) handlePhotoFiles(files, null);
-    e.target.value = '';
-  });
-
-  els.fileInputCamera.addEventListener('change', (e) => {
-    const files = e.target.files;
-    if (files && files.length > 0) handlePhotoFiles(files, null);
-    e.target.value = '';
-  });
+  for (const input of [els.fileInputGallery, els.fileInputCamera]) {
+    input.addEventListener('change', (e) => {
+      if (e.target.files?.length) handlePhotoFiles(e.target.files, null);
+      e.target.value = '';
+    });
+  }
 
   els.fileInputBarcodeLabel.addEventListener('change', (e) => {
-    const files = e.target.files;
     const capture = activeLabelCaptureContext;
     activeLabelCaptureContext = null;
-    if (files && files.length > 0) handlePhotoFiles(files, capture);
+    if (e.target.files?.length) handlePhotoFiles(e.target.files, capture);
     e.target.value = '';
   });
 }

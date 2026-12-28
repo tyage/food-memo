@@ -469,21 +469,19 @@ export function evaluateNutrition(totals, targets, options = {}) {
   };
   pfcPercent.c = Math.max(0, 100 - pfcPercent.p - pfcPercent.f);
 
-  // Rank & mood for Minori
-  let rank = { grade: 'A', mood: '笑顔で太鼓判', badgeText: '素晴らしい栄養バランス！', tone: 'excellent' };
+  let rank = { grade: 'A', badgeText: '素晴らしい栄養バランス！', tone: 'excellent' };
   if (score === 0) {
-    rank = { grade: '-', mood: '待機中', badgeText: '写真を撮影または選択してください', tone: 'neutral' };
+    rank = { grade: '-', badgeText: '写真を撮影または選択してください', tone: 'neutral' };
   } else if (score >= 82) {
-    rank = { grade: 'S', mood: '大絶賛', badgeText: '理想的な栄養バランスです！', tone: 'excellent' };
+    rank = { grade: 'S', badgeText: '理想的な栄養バランスです！', tone: 'excellent' };
   } else if (score >= 68) {
-    rank = { grade: 'A', mood: 'にっこり', badgeText: 'あと一歩で満点バランス！', tone: 'good' };
+    rank = { grade: 'A', badgeText: 'あと一歩で満点バランス！', tone: 'good' };
   } else if (score >= 52) {
-    rank = { grade: 'B', mood: '応援モード', badgeText: '次の食事で整えれば大丈夫！', tone: 'caution' };
+    rank = { grade: 'B', badgeText: '次の食事で整えれば大丈夫！', tone: 'caution' };
   } else {
-    rank = { grade: 'C', mood: 'リカバリー提案', badgeText: '次の食事でリセットしましょう！', tone: 'recover' };
+    rank = { grade: 'C', badgeText: '次の食事でリセットしましょう！', tone: 'recover' };
   }
 
-  // Generate Minori's structured advice
   const scopeWord = scope === 'daily' ? '今日のトータル' : 'このお食事';
   let goodPoint = '';
   let improvePoint = '';
@@ -498,7 +496,6 @@ export function evaluateNutrition(totals, targets, options = {}) {
     goodPoint = '食事の写真を撮るか、バーコード・料理名検索から追加してみてくださいね。';
     improvePoint = '認識された料理の分量（0.5〜1.5人前）や追加メニューもワンタップで微調整できます。';
   } else {
-    // Praise construction
     const goodMacros = ['protein', 'calories', 'fiber']
       .filter((k) => statuses[k].status === 'optimal')
       .map((k) => NUTRIENT_DEFS.find((d) => d.key === k).label);
@@ -516,7 +513,6 @@ export function evaluateNutrition(totals, targets, options = {}) {
         : `まずはしっかり食事を記録できたことが素晴らしい第一歩です！数値が見える化できると次の一手が選びやすくなります。`;
     }
 
-    // Improvement construction
     const parts = [];
     if (excess.length > 0) {
       const exNames = excess.slice(0, 3).map((d) => d.label).join('・');
@@ -535,7 +531,6 @@ export function evaluateNutrition(totals, targets, options = {}) {
     improvePoint = parts.join(' ');
   }
 
-  // Pick up to 3 targeted addon recommendations
   const addons = [];
   const usedFoodIds = new Set();
   for (const def of deficient) {
@@ -551,7 +546,6 @@ export function evaluateNutrition(totals, targets, options = {}) {
       trigger: 'salt',
       targetNutrient: 'カリウム（塩分排出）',
       name: 'キウイフルーツ または もずく酢',
-      detail: '摂りすぎたナトリウムの排出を助けるカリウム・水溶性食物繊維が手軽に補えます。',
       foodId: 'kiwi'
     });
   }
@@ -561,15 +555,7 @@ export function evaluateNutrition(totals, targets, options = {}) {
     rank,
     pfcPercent,
     statuses,
-    deficientCount: deficient.length,
-    excessCount: excess.length,
-    optimalCount: optimal.length,
-    advice: {
-      headline,
-      goodPoint,
-      improvePoint,
-      addons
-    }
+    advice: { headline, goodPoint, improvePoint, addons }
   };
 }
 
@@ -586,7 +572,7 @@ export function buildSmartDemoFallback({ fileName = '', colorHint = {}, mealType
   if (matched.length > 0) {
     return {
       mode: 'demo',
-      mealTitle: `${matched[0].name}を中心とするお食事（デモ推定）`,
+      mealTitle: `${matched[0].name}を中心とする食事`,
       dishes: matched,
       customAiAdvice: null
     };
@@ -597,7 +583,7 @@ export function buildSmartDemoFallback({ fileName = '', colorHint = {}, mealType
   if (mealType === 'breakfast' || brightRatio > 0.52) {
     return {
       mode: 'demo',
-      mealTitle: 'トースト＆卵・ヨーグルトの朝食セット（デモ推定）',
+      mealTitle: 'トースト・卵・ヨーグルトの朝食セット',
       dishes: [
         instantiateDishFromDb('whole_wheat_bread', 1.0),
         instantiateDishFromDb('soft_boiled_egg', 1.0),
@@ -611,7 +597,7 @@ export function buildSmartDemoFallback({ fileName = '', colorHint = {}, mealType
   if (greenRatio > 0.22) {
     return {
       mode: 'demo',
-      mealTitle: 'グリルチキンと彩り野菜のプレート（デモ推定）',
+      mealTitle: 'グリルチキンと野菜のプレート',
       dishes: [
         instantiateDishFromDb('grilled_chicken_breast', 1.0),
         instantiateDishFromDb('avocado_veggie_salad', 1.0),
@@ -624,7 +610,7 @@ export function buildSmartDemoFallback({ fileName = '', colorHint = {}, mealType
   if (warmRatio > 0.35) {
     return {
       mode: 'demo',
-      mealTitle: 'カレーライス＆グリーンサラダ（デモ推定）',
+      mealTitle: 'カレーライス・グリーンサラダ',
       dishes: [
         instantiateDishFromDb('curry_rice', 1.0),
         instantiateDishFromDb('green_salad', 1.0)
@@ -635,7 +621,7 @@ export function buildSmartDemoFallback({ fileName = '', colorHint = {}, mealType
 
   return {
     mode: 'demo',
-    mealTitle: '和風バランス定食（デモ推定・料理編集で調整可能）',
+    mealTitle: '和風バランス定食',
     dishes: [
       instantiateDishFromDb('white_rice', 1.0),
       instantiateDishFromDb('pork_shogayaki', 1.0),

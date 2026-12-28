@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { HttpError } from './http.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -157,9 +158,7 @@ async function readRawBody(req, maxBytes = 2 * 1024 * 1024) {
   for await (const chunk of req) {
     total += chunk.length;
     if (total > maxBytes) {
-      const err = new Error('リクエストサイズが大きすぎます');
-      err.statusCode = 413;
-      throw err;
+      throw new HttpError(413, 'リクエストサイズが大きすぎます');
     }
     chunks.push(chunk);
   }

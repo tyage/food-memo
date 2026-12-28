@@ -6,6 +6,7 @@ import {
   sumNutrients,
   evaluateNutrition
 } from '../shared/nutritionData.js';
+import { el, showToast } from './dom.js';
 import {
   PHOTO_PLACEHOLDER,
   state,
@@ -13,8 +14,7 @@ import {
   getTodayKey,
   formatShortDateLabel,
   formatDateNavLabel,
-  getTodayLog,
-  showToast
+  getTodayLog
 } from './state.js';
 import { scheduleAutoSave, cancelPendingAutoSave } from './storage.js';
 
@@ -90,6 +90,25 @@ export function renderHeaderControls() {
   els.pendingRequestsBadge.textContent = String(pendingCount);
 }
 
+const GATE_COPY = {
+  signed_out: {
+    title: 'スプーン',
+    description: '利用にはGoogleアカウントでのログインと事前の利用許可が必要です。'
+  },
+  unapproved: {
+    title: '利用許可が必要です',
+    description: 'このアプリは許可制です。下のボタンから利用申請を送ってください。'
+  },
+  pending: {
+    title: '利用を申請しました',
+    description: '管理者が許可すると、この画面が自動的に切り替わって利用できるようになります。'
+  },
+  revoked: {
+    title: '現在このアカウントでは利用できません',
+    description: '利用が停止されているか、メールアドレスの確認が完了していません。'
+  }
+};
+
 export function renderViewShell() {
   renderHeaderControls();
 
@@ -99,7 +118,6 @@ export function renderViewShell() {
   els.authLoadingView.hidden = !isLoading;
   els.appWorkspace.hidden = !isApproved;
   els.accessGateView.hidden = isLoading || isApproved;
-
   if (isLoading || isApproved) return;
 
   const email = state.currentUser?.email || '';
@@ -111,22 +129,10 @@ export function renderViewShell() {
   els.btnRecheckAccess.hidden = state.authPhase !== 'pending';
   els.btnGateSignout.hidden = state.authPhase === 'signed_out';
 
-  if (state.authPhase === 'signed_out') {
-    els.gateTitle.textContent = 'スプーン';
-    els.gateDescription.textContent =
-      '利用にはGoogleアカウントでのログインと事前の利用許可が必要です。';
-  } else if (state.authPhase === 'unapproved') {
-    els.gateTitle.textContent = '利用許可が必要です';
-    els.gateDescription.textContent =
-      'このアプリは許可制です。下のボタンから利用申請を送ってください。';
-  } else if (state.authPhase === 'pending') {
-    els.gateTitle.textContent = '利用を申請しました';
-    els.gateDescription.textContent =
-      '管理者が許可すると、この画面が自動的に切り替わって利用できるようになります。';
-  } else if (state.authPhase === 'revoked') {
-    els.gateTitle.textContent = '現在このアカウントでは利用できません';
-    els.gateDescription.textContent =
-      '利用が停止されているか、メールアドレスの確認が完了していません。';
+  const copy = GATE_COPY[state.authPhase];
+  if (copy) {
+    els.gateTitle.textContent = copy.title;
+    els.gateDescription.textContent = copy.description;
   }
 }
 
@@ -144,27 +150,28 @@ export function renderDailyBar() {
 
   const todayLog = getTodayLog();
   let loggedKcal = 0;
-  els.mealSlotsBar.innerHTML = '';
 
-  for (const slot of MEAL_SLOTS) {
+  const buttons = MEAL_SLOTS.map((slot) => {
     const entry = todayLog[slot.id];
     const slotKcal = entry ? sumNutrients(entry.dishes).calories : 0;
     loggedKcal += slotKcal;
+    const isActive = state.activeMealType === slot.id;
 
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'slot-pill';
-    if (state.activeMealType === slot.id) btn.classList.add('is-active');
-    btn.setAttribute('role', 'tab');
-    btn.setAttribute('aria-selected', String(state.activeMealType === slot.id));
-    btn.innerHTML = `
-      <span class="slot-name">${slot.label}</span>
-      <span class="slot-kcal tabular">${entry ? `${Math.round(slotKcal)} kcal` : '未記録'}</span>
-    `;
-    btn.addEventListener('click', () => onSelectMealSlot(slot.id));
-    els.mealSlotsBar.appendChild(btn);
-  }
+    return el(
+      'button',
+      {
+        type: 'button',
+        className: isActive ? 'slot-pill is-active' : 'slot-pill',
+        role: 'tab',
+        'aria-selected': String(isActive),
+        onClick: () => onSelectMealSlot(slot.id)
+      },
+      el('span', { className: 'slot-name' }, slot.label),
+      el('span', { className: 'slot-kcal tabular' }, entry ? `${Math.round(slotKcal)} kcal` : '未記録')
+    );
+  });
 
+  els.mealSlotsBar.replaceChildren(...buttons);
   els.dailyLoggedKcal.textContent = Math.round(loggedKcal).toLocaleString();
 }
 
@@ -181,24 +188,28 @@ export function renderLoggedDatesStrip() {
     .slice(0, 14);
 
   const hasPastDates = entries.some((e) => e.dateKey !== today);
+  els.loggedDatesStrip.hidden = !hasPastDates;
   if (!hasPastDates) {
-    els.loggedDatesStrip.hidden = true;
-    els.loggedDatesStrip.innerHTML = '';
+    els.loggedDatesStrip.replaceChildren();
     return;
   }
 
-  els.loggedDatesStrip.hidden = false;
-  els.loggedDatesStrip.innerHTML = '';
-  for (const item of entries) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'history-date-chip';
-    if (item.dateKey === state.todayKey) btn.classList.add('is-active');
-    const label = item.dateKey === today ? '今日' : formatShortDateLabel(item.dateKey);
-    btn.innerHTML = `<span>${label}</span><span class="history-date-kcal tabular">${Math.round(item.kcal).toLocaleString()} kcal</span>`;
-    btn.addEventListener('click', () => onChangeViewDate(item.dateKey));
-    els.loggedDatesStrip.appendChild(btn);
-  }
+  els.loggedDatesStrip.replaceChildren(
+    ...entries.map((item) => {
+      const isActive = item.dateKey === state.todayKey;
+      const label = item.dateKey === today ? '今日' : formatShortDateLabel(item.dateKey);
+      return el(
+        'button',
+        {
+          type: 'button',
+          className: isActive ? 'history-date-chip is-active' : 'history-date-chip',
+          onClick: () => onChangeViewDate(item.dateKey)
+        },
+        el('span', null, label),
+        el('span', { className: 'history-date-kcal tabular' }, `${Math.round(item.kcal).toLocaleString()} kcal`)
+      );
+    })
+  );
 }
 
 export function renderSaveFooter() {
@@ -235,147 +246,151 @@ export function renderPhotoAndActions() {
 
   if (photos.length >= 2) {
     els.photoThumbsStrip.hidden = false;
-    els.photoThumbsStrip.innerHTML = '';
-    photos.forEach((photo, idx) => {
-      const wrap = document.createElement('div');
-      wrap.className = 'photo-thumb-item';
-      if (idx === state.currentSession.activePhotoIndex) wrap.classList.add('is-active');
-
-      const img = document.createElement('img');
-      img.src = photo.thumbnailUrl || photo.imageUrl;
-      img.alt = `写真 ${idx + 1}`;
-      img.addEventListener('click', () => {
-        state.currentSession.activePhotoIndex = idx;
-        renderPhotoAndActions();
-      });
-
-      const removeBtn = document.createElement('button');
-      removeBtn.type = 'button';
-      removeBtn.className = 'photo-thumb-remove';
-      removeBtn.setAttribute('aria-label', `写真 ${idx + 1} を削除`);
-      removeBtn.textContent = '×';
-      removeBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        state.currentSession.photos.splice(idx, 1);
-        state.currentSession.isSaved = false;
-        if (state.currentSession.activePhotoIndex >= state.currentSession.photos.length) {
-          state.currentSession.activePhotoIndex = Math.max(0, state.currentSession.photos.length - 1);
-        }
-        renderPhotoAndActions();
-        if (state.currentSession.dishes.length > 0) {
-          scheduleAutoSave(0);
-        }
-      });
-
-      wrap.append(img, removeBtn);
-      els.photoThumbsStrip.appendChild(wrap);
-    });
+    els.photoThumbsStrip.replaceChildren(
+      ...photos.map((photo, idx) =>
+        el(
+          'div',
+          {
+            className:
+              idx === state.currentSession.activePhotoIndex
+                ? 'photo-thumb-item is-active'
+                : 'photo-thumb-item'
+          },
+          el('img', {
+            src: photo.thumbnailUrl || photo.imageUrl,
+            alt: `写真 ${idx + 1}`,
+            onClick: () => {
+              state.currentSession.activePhotoIndex = idx;
+              renderPhotoAndActions();
+            }
+          }),
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'photo-thumb-remove',
+              'aria-label': `写真 ${idx + 1} を削除`,
+              onClick: (e) => {
+                e.stopPropagation();
+                state.currentSession.photos.splice(idx, 1);
+                state.currentSession.isSaved = false;
+                if (state.currentSession.activePhotoIndex >= state.currentSession.photos.length) {
+                  state.currentSession.activePhotoIndex = Math.max(
+                    0,
+                    state.currentSession.photos.length - 1
+                  );
+                }
+                renderPhotoAndActions();
+                if (state.currentSession.dishes.length > 0) {
+                  scheduleAutoSave(0);
+                }
+              }
+            },
+            '×'
+          )
+        )
+      )
+    );
   } else {
     els.photoThumbsStrip.hidden = true;
-    els.photoThumbsStrip.innerHTML = '';
+    els.photoThumbsStrip.replaceChildren();
   }
 
-  if (state.currentSession.mealTitle) {
-    els.photoMealTitle.hidden = false;
-    els.photoMealTitle.textContent = state.currentSession.mealTitle;
-  } else {
-    els.photoMealTitle.hidden = true;
-    els.photoMealTitle.textContent = '';
-  }
-
+  els.photoMealTitle.hidden = !state.currentSession.mealTitle;
+  els.photoMealTitle.textContent = state.currentSession.mealTitle || '';
   els.btnTriggerCamera.textContent = photos.length > 0 ? '写真を追加' : '写真を撮る';
   renderSaveFooter();
 }
+
+const PORTION_CHOICES = [
+  { label: '0.5', val: 0.5 },
+  { label: '1', val: 1.0 },
+  { label: '1.5', val: 1.5 }
+];
 
 export function renderDishesList() {
   const dishes = state.currentSession.dishes;
   const mealTotals = sumNutrients(dishes);
 
+  els.dishCountCaption.hidden = dishes.length === 0;
   if (dishes.length > 0) {
-    els.dishCountCaption.hidden = false;
     els.dishCountCaption.textContent = `${Math.round(mealTotals.calories)} kcal`;
-  } else {
-    els.dishCountCaption.hidden = true;
   }
 
-  els.dishList.innerHTML = '';
   if (dishes.length === 0) {
-    els.dishList.innerHTML =
-      '<p class="dish-empty">写真を撮るか、バーコード・下の検索欄から料理を追加してください。</p>';
+    els.dishList.replaceChildren(
+      el('p', { className: 'dish-empty' }, '写真を撮るか、バーコード・下の検索欄から料理を追加してください。')
+    );
     return;
   }
 
-  const portionChoices = [
-    { label: '0.5', val: 0.5 },
-    { label: '1', val: 1.0 },
-    { label: '1.5', val: 1.5 }
-  ];
+  els.dishList.replaceChildren(
+    ...dishes.map((dish) => {
+      const r = Number(dish.ratio) || 1;
+      const kcal = Math.round((dish.baseNutrients.calories || 0) * r);
+      const p = ((dish.baseNutrients.protein || 0) * r).toFixed(1);
+      const f = ((dish.baseNutrients.fat || 0) * r).toFixed(1);
+      const c = ((dish.baseNutrients.carbs || 0) * r).toFixed(1);
 
-  for (const dish of dishes) {
-    const r = Number(dish.ratio) || 1;
-    const kcal = Math.round((dish.baseNutrients.calories || 0) * r);
-    const p = ((dish.baseNutrients.protein || 0) * r).toFixed(1);
-    const f = ((dish.baseNutrients.fat || 0) * r).toFixed(1);
-    const c = ((dish.baseNutrients.carbs || 0) * r).toFixed(1);
-
-    const row = document.createElement('div');
-    row.className = 'dish-item';
-
-    const info = document.createElement('div');
-    info.className = 'dish-info';
-    info.innerHTML = `
-      <div class="dish-name"></div>
-      <div class="dish-meta tabular"></div>
-    `;
-    info.querySelector('.dish-name').textContent = dish.name;
-    info.querySelector('.dish-meta').textContent = `${kcal} kcal   P ${p}g  F ${f}g  C ${c}g`;
-
-    const controls = document.createElement('div');
-    controls.className = 'dish-controls';
-
-    const portionGroup = document.createElement('div');
-    portionGroup.className = 'portion-group';
-    portionGroup.setAttribute('aria-label', `${dish.name}の分量倍率`);
-
-    for (const pc of portionChoices) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'portion-btn';
-      if (Math.abs(r - pc.val) < 0.05) btn.classList.add('is-active');
-      btn.textContent = pc.label;
-      btn.addEventListener('click', () => {
-        dish.ratio = pc.val;
-        state.currentSession.customAiAdvice = null;
-        state.currentSession.isSaved = false;
-        renderAll();
-        scheduleAutoSave(350);
-      });
-      portionGroup.appendChild(btn);
-    }
-
-    const delBtn = document.createElement('button');
-    delBtn.type = 'button';
-    delBtn.className = 'btn-remove-dish';
-    delBtn.setAttribute('aria-label', `${dish.name}を削除`);
-    delBtn.textContent = '×';
-    delBtn.addEventListener('click', () => {
-      state.currentSession.dishes = state.currentSession.dishes.filter(
-        (d) => d.instanceId !== dish.instanceId
+      return el(
+        'div',
+        { className: 'dish-item' },
+        el(
+          'div',
+          { className: 'dish-info' },
+          el('div', { className: 'dish-name' }, dish.name),
+          el('div', { className: 'dish-meta tabular' }, `${kcal} kcal   P ${p}g  F ${f}g  C ${c}g`)
+        ),
+        el(
+          'div',
+          { className: 'dish-controls' },
+          el(
+            'div',
+            { className: 'portion-group', 'aria-label': `${dish.name}の分量倍率` },
+            ...PORTION_CHOICES.map((pc) =>
+              el(
+                'button',
+                {
+                  type: 'button',
+                  className: Math.abs(r - pc.val) < 0.05 ? 'portion-btn is-active' : 'portion-btn',
+                  onClick: () => {
+                    dish.ratio = pc.val;
+                    state.currentSession.customAiAdvice = null;
+                    state.currentSession.isSaved = false;
+                    renderAll();
+                    scheduleAutoSave(350);
+                  }
+                },
+                pc.label
+              )
+            )
+          ),
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'btn-remove-dish',
+              'aria-label': `${dish.name}を削除`,
+              onClick: () => {
+                state.currentSession.dishes = state.currentSession.dishes.filter(
+                  (d) => d.instanceId !== dish.instanceId
+                );
+                state.currentSession.customAiAdvice = null;
+                state.currentSession.isSaved = false;
+                renderAll();
+                if (state.currentSession.dishes.length > 0) {
+                  scheduleAutoSave(0);
+                } else {
+                  cancelPendingAutoSave();
+                }
+              }
+            },
+            '×'
+          )
+        )
       );
-      state.currentSession.customAiAdvice = null;
-      state.currentSession.isSaved = false;
-      renderAll();
-      if (state.currentSession.dishes.length > 0) {
-        scheduleAutoSave(0);
-      } else {
-        cancelPendingAutoSave();
-      }
-    });
-
-    controls.append(portionGroup, delBtn);
-    row.append(info, controls);
-    els.dishList.appendChild(row);
-  }
+    })
+  );
 }
 
 export function renderAnalysisAndCharts() {
@@ -409,43 +424,42 @@ export function renderAnalysisAndCharts() {
   els.adviceGoodText.textContent = evaluation.advice.goodPoint;
   els.adviceImproveText.textContent = evaluation.advice.improvePoint;
 
-  if (evaluation.advice.addons.length > 0) {
-    els.addonsBox.hidden = false;
-    els.addonsList.innerHTML = '';
-    for (const addon of evaluation.advice.addons) {
-      const item = document.createElement('div');
-      item.className = 'addon-item';
-
-      const info = document.createElement('div');
-      info.className = 'addon-info';
-      info.innerHTML = `
-        <div class="addon-name"></div>
-        <div class="addon-detail"></div>
-      `;
-      info.querySelector('.addon-name').textContent = addon.name;
-      info.querySelector('.addon-detail').textContent = `${addon.targetNutrient}を補給`;
-
-      const addBtn = document.createElement('button');
-      addBtn.type = 'button';
-      addBtn.className = 'btn btn-secondary btn-sm';
-      addBtn.textContent = '追加する';
-      addBtn.addEventListener('click', () => {
-        const added = instantiateDishFromDb(addon.foodId, 1.0);
-        if (added) {
-          state.currentSession.dishes.push(added);
-          state.currentSession.customAiAdvice = null;
-          state.currentSession.isSaved = false;
-          renderAll();
-          scheduleAutoSave(0);
-          showToast(`「${added.name}」を追加しました`);
-        }
-      });
-
-      item.append(info, addBtn);
-      els.addonsList.appendChild(item);
-    }
-  } else {
-    els.addonsBox.hidden = true;
+  const addons = evaluation.advice.addons;
+  els.addonsBox.hidden = addons.length === 0;
+  if (addons.length > 0) {
+    els.addonsList.replaceChildren(
+      ...addons.map((addon) =>
+        el(
+          'div',
+          { className: 'addon-item' },
+          el(
+            'div',
+            { className: 'addon-info' },
+            el('div', { className: 'addon-name' }, addon.name),
+            el('div', { className: 'addon-detail' }, `${addon.targetNutrient}を補給`)
+          ),
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'btn btn-secondary btn-sm',
+              onClick: () => {
+                const added = instantiateDishFromDb(addon.foodId, 1.0);
+                if (added) {
+                  state.currentSession.dishes.push(added);
+                  state.currentSession.customAiAdvice = null;
+                  state.currentSession.isSaved = false;
+                  renderAll();
+                  scheduleAutoSave(0);
+                  showToast(`「${added.name}」を追加しました`);
+                }
+              }
+            },
+            '追加する'
+          )
+        )
+      )
+    );
   }
 
   els.kpiProtein.textContent = `${totals.protein.toFixed(1)} g`;
@@ -461,40 +475,49 @@ export function renderAnalysisAndCharts() {
   els.pfcSegF.style.width = `${pfc.f}%`;
   els.pfcSegC.style.width = `${pfc.c}%`;
 
-  const allItems = NUTRIENT_DEFS.map((def) => {
-    const st = evaluation.statuses[def.key] || {
-      status: 'optimal',
-      value: totals[def.key] || 0,
-      band: targets[def.key]
-    };
-    return { def, value: st.value, band: st.band, status: st.status };
-  });
+  els.nutrientRows.replaceChildren(
+    ...NUTRIENT_DEFS.map((def) => {
+      const st = evaluation.statuses[def.key] || {
+        status: 'optimal',
+        value: totals[def.key] || 0,
+        band: targets[def.key]
+      };
+      const geom = computeZoneGeometry(def, st.value, st.band);
+      const valStr = def.decimals === 0 ? Math.round(st.value) : st.value.toFixed(def.decimals);
+      const statusClass =
+        st.status === 'low' ? 'is-low' : st.status === 'excess' ? 'is-excess' : '';
+      const statusText =
+        st.status === 'low' ? '不足' : st.status === 'excess' ? '過剰' : '適正';
 
-  els.nutrientRows.innerHTML = '';
-  for (const item of allItems) {
-    const geom = computeZoneGeometry(item.def, item.value, item.band);
-    const valStr =
-      item.def.decimals === 0 ? Math.round(item.value) : item.value.toFixed(item.def.decimals);
-    const statusClass =
-      item.status === 'low' ? 'is-low' : item.status === 'excess' ? 'is-excess' : '';
-    const statusText =
-      item.status === 'low' ? '不足' : item.status === 'excess' ? '過剰' : '適正';
-
-    const row = document.createElement('div');
-    row.className = 'nutrient-row';
-    row.innerHTML = `
-      <div class="nutrient-name-col">
-        <span class="nutrient-name">${item.def.label}</span>
-        <span class="nutrient-amount">${valStr} ${item.def.unit}</span>
-      </div>
-      <div class="nutrient-bar-track">
-        <div class="nutrient-opt-band" style="left:${geom.optLeft}%;width:${geom.optWidth}%"></div>
-        <div class="nutrient-bar-fill ${statusClass}" style="width:${geom.fillPct}%"></div>
-      </div>
-      <span class="nutrient-status ${statusClass}">${statusText}</span>
-    `;
-    els.nutrientRows.appendChild(row);
-  }
+      return el(
+        'div',
+        { className: 'nutrient-row' },
+        el(
+          'div',
+          { className: 'nutrient-name-col' },
+          el('span', { className: 'nutrient-name' }, def.label),
+          el('span', { className: 'nutrient-amount' }, `${valStr} ${def.unit}`)
+        ),
+        el(
+          'div',
+          { className: 'nutrient-bar-track' },
+          el('div', {
+            className: 'nutrient-opt-band',
+            style: { left: `${geom.optLeft}%`, width: `${geom.optWidth}%` }
+          }),
+          el('div', {
+            className: statusClass ? `nutrient-bar-fill ${statusClass}` : 'nutrient-bar-fill',
+            style: { width: `${geom.fillPct}%` }
+          })
+        ),
+        el(
+          'span',
+          { className: statusClass ? `nutrient-status ${statusClass}` : 'nutrient-status' },
+          statusText
+        )
+      );
+    })
+  );
 }
 
 export function renderAll() {

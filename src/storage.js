@@ -9,9 +9,9 @@ import {
   createEmptySession,
   state,
   knownSavedDocIds,
-  knownBarcodeDocIds,
-  showToast
+  knownBarcodeDocIds
 } from './state.js';
+import { showToast } from './dom.js';
 
 let onSaveStateChange = () => {};
 export function setSaveStateListener(fn) {

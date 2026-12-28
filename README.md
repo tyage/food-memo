@@ -2,6 +2,11 @@
 
 食事の写真やバーコードから 14 種類の栄養バランスを記録・評価する食事管理アプリ（PWA）。
 
+## 前提
+
+- Node.js 22+
+- Google ログインと Firestore を有効化した Firebase プロジェクト
+
 ## セットアップ
 
 1. Firebase Web アプリ設定を配置します（`.gitignore` 対象）。
@@ -10,7 +15,7 @@
    cp firebase-applet-config.example.json firebase-applet-config.json
    ```
 
-2. `firestore.rules` をデプロイし、Firestore の `admins/<email>` に管理者ドキュメントを作成します。
+2. `firestore.rules` をデプロイし、許可制の初期管理者として Firestore に `admins/<email>` ドキュメントを作成します。
 
 3. ビルドして起動します。
 

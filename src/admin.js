@@ -1,104 +1,102 @@
 import { doc, setDoc, updateDoc, deleteDoc, serverTimestamp } from 'firebase/firestore';
 import { db, OperationType, handleFirestoreError } from './firebase.js';
-import { state, els, showToast } from './state.js';
+import { el, showToast } from './dom.js';
+import { state, els } from './state.js';
 
 export function renderMembersModal() {
   if (!state.isAdmin) return;
 
   const requests = state.adminRequests;
   els.pendingRequestsSection.hidden = requests.length === 0;
-  els.pendingRequestsList.innerHTML = '';
-  for (const req of requests) {
-    const row = document.createElement('div');
-    row.className = 'member-row';
-    const info = document.createElement('div');
-    info.className = 'member-info';
-    info.innerHTML = `
-      <div class="member-email"></div>
-      <div class="member-meta"></div>
-    `;
-    info.querySelector('.member-email').textContent = req.email;
-    info.querySelector('.member-meta').textContent = req.displayName || '名前未設定';
-
-    const actions = document.createElement('div');
-    actions.className = 'member-actions';
-
-    const btnApprove = document.createElement('button');
-    btnApprove.type = 'button';
-    btnApprove.className = 'btn btn-primary btn-sm';
-    btnApprove.textContent = '許可する';
-    btnApprove.addEventListener('click', () => approveRequest(req));
-
-    const btnReject = document.createElement('button');
-    btnReject.type = 'button';
-    btnReject.className = 'btn btn-secondary btn-sm';
-    btnReject.textContent = '却下';
-    btnReject.addEventListener('click', () => rejectRequest(req));
-
-    actions.append(btnApprove, btnReject);
-    row.append(info, actions);
-    els.pendingRequestsList.appendChild(row);
-  }
+  els.pendingRequestsList.replaceChildren(
+    ...requests.map((req) =>
+      el(
+        'div',
+        { className: 'member-row' },
+        el(
+          'div',
+          { className: 'member-info' },
+          el('div', { className: 'member-email' }, req.email),
+          el('div', { className: 'member-meta' }, req.displayName || '名前未設定')
+        ),
+        el(
+          'div',
+          { className: 'member-actions' },
+          el(
+            'button',
+            { type: 'button', className: 'btn btn-primary btn-sm', onClick: () => approveRequest(req) },
+            '許可する'
+          ),
+          el(
+            'button',
+            { type: 'button', className: 'btn btn-secondary btn-sm', onClick: () => rejectRequest(req) },
+            '却下'
+          )
+        )
+      )
+    )
+  );
 
   const members = state.adminAllowedUsers;
-  els.approvedMembersList.innerHTML = '';
   if (members.length === 0) {
-    els.approvedMembersList.innerHTML =
-      '<p class="empty-list-note">登録されているメンバーはまだありません（管理者は常に利用できます）。</p>';
+    els.approvedMembersList.replaceChildren(
+      el(
+        'p',
+        { className: 'empty-list-note' },
+        '登録されているメンバーはまだありません（管理者は常に利用できます）。'
+      )
+    );
     return;
   }
 
-  for (const member of members) {
-    const row = document.createElement('div');
-    row.className = 'member-row';
-    const info = document.createElement('div');
-    info.className = 'member-info';
+  els.approvedMembersList.replaceChildren(
+    ...members.map((member) => {
+      const isRevoked = member.status === 'revoked';
+      const metaNode =
+        member.displayName || isRevoked
+          ? el(
+              'div',
+              { className: 'member-meta' },
+              isRevoked && el('span', { className: 'exception-badge is-warning' }, '停止中'),
+              member.displayName &&
+                el('span', null, isRevoked ? ` ${member.displayName}` : member.displayName)
+            )
+          : null;
 
-    const emailEl = document.createElement('div');
-    emailEl.className = 'member-email';
-    emailEl.textContent = member.email;
-    info.appendChild(emailEl);
-
-    if (member.displayName || member.status === 'revoked') {
-      const metaEl = document.createElement('div');
-      metaEl.className = 'member-meta';
-      if (member.status === 'revoked') {
-        const badge = document.createElement('span');
-        badge.className = 'exception-badge is-warning';
-        badge.textContent = '停止中';
-        metaEl.appendChild(badge);
-      }
-      if (member.displayName) {
-        const nameSpan = document.createElement('span');
-        nameSpan.textContent =
-          member.status === 'revoked' ? ` ${member.displayName}` : member.displayName;
-        metaEl.appendChild(nameSpan);
-      }
-      info.appendChild(metaEl);
-    }
-
-    const actions = document.createElement('div');
-    actions.className = 'member-actions';
-
-    const btnToggle = document.createElement('button');
-    btnToggle.type = 'button';
-    btnToggle.className = 'btn btn-secondary btn-sm';
-    const isRevoked = member.status === 'revoked';
-    btnToggle.textContent = isRevoked ? '再開する' : '停止する';
-    btnToggle.addEventListener('click', () =>
-      setMemberStatus(member, isRevoked ? 'approved' : 'revoked')
-    );
-
-    const btnDel = document.createElement('button');
-    btnDel.type = 'button';
-    btnDel.className = 'btn-text btn-danger-text';
-    btnDel.textContent = '削除';
-    btnDel.addEventListener('click', () => removeMember(member));
-
-    actions.append(btnToggle, btnDel);
-    row.append(info, actions);
-    els.approvedMembersList.appendChild(row);
-  }
+      return el(
+        'div',
+        { className: 'member-row' },
+        el(
+          'div',
+          { className: 'member-info' },
+          el('div', { className: 'member-email' }, member.email),
+          metaNode
+        ),
+        el(
+          'div',
+          { className: 'member-actions' },
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'btn btn-secondary btn-sm',
+              onClick: () => setMemberStatus(member, isRevoked ? 'approved' : 'revoked')
+            },
+            isRevoked ? '再開する' : '停止する'
+          ),
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'btn-text btn-danger-text',
+              onClick: () => removeMember(member)
+            },
+            '削除'
+          )
+        )
+      );
+    })
+  );
 }
 
 async function upsertAllowedUser(emailRaw, displayName = '') {

@@ -2,13 +2,14 @@ import { signInWithPopup, signOut, onAuthStateChanged } from 'firebase/auth';
 import { collection, doc, query, where, onSnapshot, setDoc, serverTimestamp } from 'firebase/firestore';
 import { GOAL_PRESETS } from '../shared/nutritionData.js';
 import { auth, db, googleProvider, OperationType, handleFirestoreError } from './firebase.js';
+import { fetchCurrentAccess } from './api.js';
+import { showToast } from './dom.js';
 import {
   PHOTO_PLACEHOLDER,
   isSafeImageSrc,
   sanitizeNutrientMap,
   createEmptySession,
   loadSavedIntoSession,
-  showToast,
   state,
   els,
   knownSavedDocIds,
@@ -89,16 +90,12 @@ export async function recheckAccessApproval() {
   const user = auth.currentUser;
   if (!user) return;
   try {
-    const idToken = await user.getIdToken(true);
-    const res = await fetch('/api/me', { headers: { Authorization: `Bearer ${idToken}` } });
-    if (res.ok) {
-      const data = await res.json();
-      if (data.approved) {
-        state.isAdmin = Boolean(data.isAdmin);
-        applyApprovalState(user, 'approved', false);
-        showToast('利用許可を確認しました');
-        return;
-      }
+    const res = await fetchCurrentAccess();
+    if (res.ok && res.data?.approved) {
+      state.isAdmin = Boolean(res.data.isAdmin);
+      applyApprovalState(user, 'approved', false);
+      showToast('利用許可を確認しました');
+      return;
     }
     showToast('まだ承認待ちです');
   } catch {

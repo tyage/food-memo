@@ -1,5 +1,7 @@
 import { GOAL_PRESETS, FOOD_DATABASE, instantiateDishFromDb } from '../shared/nutritionData.js';
 import { handleFirestoreError } from './firebase.js';
+import { fetchServerStatus } from './api.js';
+import { el, showToast } from './dom.js';
 import {
   toDateKey,
   getTodayKey,
@@ -8,7 +10,6 @@ import {
   loadSavedIntoSession,
   syncUrlState,
   getTodayLog,
-  showToast,
   state,
   els
 } from './state.js';
@@ -106,35 +107,38 @@ function updateSearchDropdown(queryText) {
   ).slice(0, 8);
 
   if (matches.length === 0) {
-    els.searchResultsDropdown.innerHTML =
-      '<div class="search-result-item search-result-empty">一致する料理がありません</div>';
+    els.searchResultsDropdown.replaceChildren(
+      el('div', { className: 'search-result-item search-result-empty' }, '一致する料理がありません')
+    );
     els.searchResultsDropdown.hidden = false;
     return;
   }
 
-  els.searchResultsDropdown.innerHTML = '';
-  for (const food of matches) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'search-result-item';
-    btn.innerHTML = `
-      <span class="search-result-name">${food.name}</span>
-      <span class="search-result-kcal tabular">${food.nutrients.calories} kcal</span>
-    `;
-    btn.addEventListener('click', () => {
-      const added = instantiateDishFromDb(food.id, 1.0);
-      if (!added) return;
-      state.currentSession.dishes.push(added);
-      state.currentSession.customAiAdvice = null;
-      state.currentSession.isSaved = false;
-      els.dishSearchInput.value = '';
-      els.searchResultsDropdown.hidden = true;
-      renderAll();
-      scheduleAutoSave(0);
-      showToast(`「${added.name}」を追加しました`);
-    });
-    els.searchResultsDropdown.appendChild(btn);
-  }
+  els.searchResultsDropdown.replaceChildren(
+    ...matches.map((food) =>
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'search-result-item',
+          onClick: () => {
+            const added = instantiateDishFromDb(food.id, 1.0);
+            if (!added) return;
+            state.currentSession.dishes.push(added);
+            state.currentSession.customAiAdvice = null;
+            state.currentSession.isSaved = false;
+            els.dishSearchInput.value = '';
+            els.searchResultsDropdown.hidden = true;
+            renderAll();
+            scheduleAutoSave(0);
+            showToast(`「${added.name}」を追加しました`);
+          }
+        },
+        el('span', { className: 'search-result-name' }, food.name),
+        el('span', { className: 'search-result-kcal tabular' }, `${food.nutrients.calories} kcal`)
+      )
+    )
+  );
   els.searchResultsDropdown.hidden = false;
 }
 
@@ -265,8 +269,8 @@ async function initApp() {
   }
 
   try {
-    const res = await fetch('/api/status');
-    if (res.ok) state.visionEnabled = Boolean((await res.json()).visionEnabled);
+    const res = await fetchServerStatus();
+    state.visionEnabled = Boolean(res.ok && res.data?.visionEnabled);
   } catch {
     state.visionEnabled = false;
   }

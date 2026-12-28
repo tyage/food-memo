@@ -1,7 +1,9 @@
 import { BrowserMultiFormatReader } from '@zxing/browser';
 import { BarcodeFormat, DecodeHintType } from '@zxing/library';
 import { auth } from './firebase.js';
-import { state, els, syncUrlState, appendMealTitle, showToast } from './state.js';
+import { lookupBarcodeApi } from './api.js';
+import { el, showToast } from './dom.js';
+import { state, els, syncUrlState, appendMealTitle } from './state.js';
 import {
   scheduleAutoSave,
   instantiateDishFromSavedBarcode,
@@ -33,54 +35,56 @@ function addBarcodeDishToSession(dish, toastMessage) {
 
 export function renderSavedBarcodesList() {
   const items = state.userBarcodesList || [];
+  els.barcodeSavedSection.hidden = items.length === 0;
   if (items.length === 0) {
-    els.barcodeSavedSection.hidden = true;
-    els.barcodeSavedList.innerHTML = '';
+    els.barcodeSavedList.replaceChildren();
     return;
   }
 
-  els.barcodeSavedSection.hidden = false;
-  els.barcodeSavedList.innerHTML = '';
-  for (const item of items.slice(0, 30)) {
-    const row = document.createElement('div');
-    row.className = 'barcode-saved-row';
+  const rows = items.slice(0, 30).map((item) => {
+    const btnDel = el(
+      'button',
+      {
+        type: 'button',
+        className: 'btn-text btn-danger-text',
+        'aria-label': `${item.name}の記憶を削除`,
+        onClick: () => deleteUserBarcode(item, btnDel)
+      },
+      '削除'
+    );
 
-    const info = document.createElement('div');
-    info.className = 'barcode-saved-info';
-    const nameEl = document.createElement('div');
-    nameEl.className = 'barcode-saved-name';
-    nameEl.textContent = item.name;
-    const metaEl = document.createElement('div');
-    metaEl.className = 'barcode-saved-meta tabular';
-    metaEl.textContent = `${item.calories} kcal ・ ${item.unitLabel}`;
-    info.append(nameEl, metaEl);
-
-    const actions = document.createElement('div');
-    actions.className = 'barcode-saved-actions';
-
-    const btnAdd = document.createElement('button');
-    btnAdd.type = 'button';
-    btnAdd.className = 'btn btn-secondary btn-sm';
-    btnAdd.textContent = '追加';
-    btnAdd.addEventListener('click', () => {
-      const dish = instantiateDishFromSavedBarcode(item);
-      addBarcodeDishToSession(
-        dish,
-        `「${dish.name}」を追加しました（記憶済み・${item.calories} kcal）`
-      );
-    });
-
-    const btnDel = document.createElement('button');
-    btnDel.type = 'button';
-    btnDel.className = 'btn-text btn-danger-text';
-    btnDel.setAttribute('aria-label', `${item.name}の記憶を削除`);
-    btnDel.textContent = '削除';
-    btnDel.addEventListener('click', () => deleteUserBarcode(item, btnDel));
-
-    actions.append(btnAdd, btnDel);
-    row.append(info, actions);
-    els.barcodeSavedList.appendChild(row);
-  }
+    return el(
+      'div',
+      { className: 'barcode-saved-row' },
+      el(
+        'div',
+        { className: 'barcode-saved-info' },
+        el('div', { className: 'barcode-saved-name' }, item.name),
+        el('div', { className: 'barcode-saved-meta tabular' }, `${item.calories} kcal ・ ${item.unitLabel}`)
+      ),
+      el(
+        'div',
+        { className: 'barcode-saved-actions' },
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-secondary btn-sm',
+            onClick: () => {
+              const dish = instantiateDishFromSavedBarcode(item);
+              addBarcodeDishToSession(
+                dish,
+                `「${dish.name}」を追加しました（記憶済み・${item.calories} kcal）`
+              );
+            }
+          },
+          '追加'
+        ),
+        btnDel
+      )
+    );
+  });
+  els.barcodeSavedList.replaceChildren(...rows);
 }
 
 function stopBarcodeCamera() {
@@ -113,13 +117,8 @@ export function closeBarcodeModal() {
 function showBarcodeIssue({ barcode, message, previewText = '', productNameHint = '', rawDish = null }) {
   pendingBarcodeIssue = { barcode, productNameHint, rawDish };
   els.barcodeNotfoundMsg.textContent = message;
-  if (previewText) {
-    els.barcodeIssuePreview.textContent = previewText;
-    els.barcodeIssuePreview.hidden = false;
-  } else {
-    els.barcodeIssuePreview.textContent = '';
-    els.barcodeIssuePreview.hidden = true;
-  }
+  els.barcodeIssuePreview.textContent = previewText;
+  els.barcodeIssuePreview.hidden = !previewText;
   els.btnBarcodeUseRaw.hidden = !rawDish;
   els.barcodeNotfoundBox.hidden = false;
 }
@@ -158,24 +157,14 @@ export async function lookupBarcode(rawCode) {
   els.btnBarcodeSearch.disabled = true;
 
   try {
-    const idToken = await auth.currentUser.getIdToken();
-    const res = await fetch('/api/barcode', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${idToken}`
-      },
-      body: JSON.stringify({ barcode: code })
-    });
-
+    const res = await lookupBarcodeApi(code);
     if (res.status === 401 || res.status === 403) {
-      const errData = await res.json().catch(() => ({}));
-      showToast(errData.error || '利用許可が必要です');
+      showToast(res.data?.error || '利用許可が必要です');
       closeBarcodeModal();
       return;
     }
 
-    const data = await res.json().catch(() => ({ found: false }));
+    const data = res.data || { found: false };
     if (res.ok && data.found && data.dish) {
       const kcal = Math.round(data.dish.baseNutrients?.calories || 0);
 

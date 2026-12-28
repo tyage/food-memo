@@ -1,4 +1,5 @@
 import { NUTRIENT_DEFS, MEAL_SLOTS } from '../shared/nutritionData.js';
+import { $ } from './dom.js';
 
 export const PHOTO_PLACEHOLDER = '/assets/photo-placeholder.svg';
 export const MAX_PHOTOS_PER_MEAL = 5;
@@ -144,8 +145,6 @@ export const state = {
 export const knownSavedDocIds = new Set();
 export const knownBarcodeDocIds = new Set();
 
-const $ = (id) => document.getElementById(id);
-
 export const els = {
   offlineBadge: $('offline-badge'),
   btnOpenMembers: $('btn-open-members'),
@@ -256,9 +255,7 @@ export const els = {
   barcodeManualInput: $('barcode-manual-input'),
   btnBarcodeSearch: $('btn-barcode-search'),
   barcodeSavedSection: $('barcode-saved-section'),
-  barcodeSavedList: $('barcode-saved-list'),
-
-  toastBanner: $('toast-banner')
+  barcodeSavedList: $('barcode-saved-list')
 };
 
 export function syncUrlState() {
@@ -285,14 +282,4 @@ export function appendMealTitle(titleText) {
   } else if (!state.currentSession.mealTitle.includes(trimmed)) {
     state.currentSession.mealTitle = `${state.currentSession.mealTitle}、${trimmed}`.slice(0, 120);
   }
-}
-
-let toastTimer = null;
-export function showToast(message) {
-  els.toastBanner.textContent = message;
-  els.toastBanner.hidden = false;
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => {
-    els.toastBanner.hidden = true;
-  }, 3200);
 }

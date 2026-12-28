@@ -1,4 +1,5 @@
 import { NUTRIENT_DEFS, GOAL_PRESETS } from '../shared/nutritionData.js';
+import { HttpError } from './http.js';
 
 const DEFAULT_GEMINI_MODELS = [
   process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
@@ -124,9 +125,7 @@ ${
 
   if (!response) {
     const status = lastError?.status || 500;
-    const err = new Error(`画像認識エラー (${status}): ${lastError?.message || 'unknown'}`);
-    err.statusCode = status;
-    throw err;
+    throw new HttpError(status, `画像認識エラー (${status}): ${lastError?.message || 'unknown'}`);
   }
 
   const result = await response.json();

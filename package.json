@@ -1,12 +1,14 @@
 {
-  "name": "minori-care-nutrition-advisor",
+  "name": "spoon-food-memo",
   "version": "1.0.0",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "esbuild src/client.js --bundle --format=esm --minify --outfile=public/app.bundle.js",
     "start": "node server.js",
-    "dev": "node server.js"
+    "dev": "node server.js",
+    "test": "node --test",
+    "lint:rules": "eslint firestore.rules"
   },
   "dependencies": {
     "@zxing/browser": "^0.2.1",

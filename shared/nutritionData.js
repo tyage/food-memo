@@ -495,7 +495,7 @@ export function evaluateNutrition(totals, targets, options = {}) {
     improvePoint = customAiAdvice.improvePoint;
   } else if (totals.calories === 0) {
     headline = '食事の写真を撮るだけで、14種類の栄養素をチェックできます';
-    goodPoint = 'サンプル写真をタップするか、お手元の食事写真をアップロードしてみてくださいね。';
+    goodPoint = '食事の写真を撮るか、バーコード・料理名検索から追加してみてくださいね。';
     improvePoint = '認識された料理の分量（0.5〜1.5人前）や追加メニューもワンタップで微調整できます。';
   } else {
     // Praise construction

@@ -15,6 +15,7 @@ coverage/
 *.tsbuildinfo
 data/
 src/
+test/
+README.md
 eslint.config.js
 firestore.rules
-firebase-blueprint.json

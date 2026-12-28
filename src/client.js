@@ -2122,7 +2122,11 @@ async function lookupBarcode(rawCode) {
       renderAll();
       scheduleAutoSave(0);
       const kcal = Math.round(data.dish.baseNutrients?.calories || 0);
-      const note = data.estimated ? '（栄養価推定）' : '';
+      const note = data.estimated
+        ? '（栄養価推定）'
+        : data.calorieCorrected
+          ? '（PFCからカロリー自動補正）'
+          : '';
       showToast(`「${data.dish.name}」を追加し、自動保存しました（${kcal} kcal）${note}`);
       return;
     }

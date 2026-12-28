@@ -363,10 +363,22 @@ async function analyzeWithGemini({ imageBase64, mimeType, mealType, profile }) {
       const n = Number(d?.nutrients?.[def.key]);
       baseNutrients[def.key] = Number.isFinite(n) && n > 0 ? n : 0;
     }
+    const dishName = String(d?.name || `料理 ${idx + 1}`).trim().slice(0, 80);
+    const reconciled = reconcileCalories({
+      calories: baseNutrients.calories,
+      protein: baseNutrients.protein,
+      fat: baseNutrients.fat,
+      carbs: baseNutrients.carbs,
+      fiber: baseNutrients.fiber,
+      name: dishName,
+      toleranceHigh: 1.45,
+      toleranceLow: 0.55
+    });
+    baseNutrients.calories = reconciled.calories;
     return {
       instanceId: `ai_dish_${Date.now()}_${idx}`,
       foodId: null,
-      name: String(d?.name || `料理 ${idx + 1}`).trim().slice(0, 80),
+      name: dishName,
       category: String(d?.category || '一品料理').trim().slice(0, 40),
       unitLabel: String(d?.unitLabel || '1人前').trim().slice(0, 40),
       ratio: 1.0,
@@ -386,6 +398,64 @@ async function analyzeWithGemini({ imageBase64, mimeType, mealType, profile }) {
 function nonNegNum(v) {
   const n = Number(v);
   return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+const ALCOHOL_NAME_RE =
+  /ビール|発泡酒|新ジャンル|日本酒|清酒|焼酎|ワイン|チューハイ|サワー|ハイボール|ウイスキー|ウォッカ|ジン|ラム|カクテル|梅酒|シャンパン|スパークリングワイン|アルコール|beer|wine|sake|whisky|whiskey|vodka|shochu|chuhai|alcohol/i;
+const ZERO_CAL_SWEETENER_RE = /ゼロ|zero|ノンカロリー|カロリー0|ラカント|エリスリトール|パルスイート/i;
+
+export function reconcileCalories({
+  calories,
+  kcalPer100g = 0,
+  protein = 0,
+  fat = 0,
+  carbs = 0,
+  fiber = 0,
+  alcohol = 0,
+  name = '',
+  toleranceHigh = 1.25,
+  toleranceLow = 0.65
+}) {
+  const safeCalories = nonNegNum(calories);
+  const p = nonNegNum(protein);
+  const f = nonNegNum(fat);
+  const c = nonNegNum(carbs);
+  const fib = Math.min(c, nonNegNum(fiber));
+  const digestibleCarbs = Math.max(0, c - fib);
+
+  // Japanese Food Labeling Standards: P=4, F=9, available carbs=4, fiber=2 kcal/g
+  const atwaterLow = p * 4 + f * 9 + digestibleCarbs * 4;
+  const atwaterStd = atwaterLow + fib * 2;
+  const atwaterHigh = p * 4 + f * 9 + c * 4;
+
+  const isAlcoholic = nonNegNum(alcohol) > 0 || ALCOHOL_NAME_RE.test(String(name || ''));
+  const isZeroCalSweetener =
+    safeCalories === 0 && p < 1 && f < 1 && ZERO_CAL_SWEETENER_RE.test(String(name || ''));
+  const impossibleDensity = nonNegNum(kcalPer100g) > 910;
+
+  if (atwaterHigh > 5 && !isZeroCalSweetener) {
+    const minPlausible = Math.max(0, atwaterLow * toleranceLow - 20);
+    const maxPlausible = atwaterHigh * toleranceHigh + 25;
+    const tooHigh = !isAlcoholic && safeCalories > maxPlausible;
+    const tooLow = safeCalories < minPlausible;
+
+    if (impossibleDensity || tooHigh || tooLow) {
+      const fromKj = safeCalories / 4.184;
+      const kjMatchesMacros =
+        Math.abs(fromKj - atwaterStd) <= Math.max(15, atwaterStd * 0.12) &&
+        (!impossibleDensity || nonNegNum(kcalPer100g) / 4.184 <= 910);
+      if (kjMatchesMacros) {
+        return { calories: Math.round(fromKj), corrected: true };
+      }
+      return { calories: Math.round(atwaterStd), corrected: true };
+    }
+    return { calories: Math.round(safeCalories), corrected: false };
+  }
+
+  if (impossibleDensity && nonNegNum(kcalPer100g) / 4.184 <= 910) {
+    return { calories: Math.round(safeCalories / 4.184), corrected: true };
+  }
+  return { calories: Math.round(safeCalories), corrected: false };
 }
 
 async function estimateNamedProductWithGemini(name, unitLabel) {
@@ -431,7 +501,7 @@ async function estimateNamedProductWithGemini(name, unitLabel) {
   return null;
 }
 
-async function lookupBarcodeProduct(barcode) {
+export async function lookupBarcodeProduct(barcode) {
   const fields =
     'product_name,product_name_ja,brands,quantity,serving_size,serving_quantity,product_quantity,nutriments';
   const url = `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(
@@ -471,39 +541,60 @@ async function lookupBarcodeProduct(barcode) {
     n.carbohydrates_serving != null;
 
   const qtyNum = Number(p.serving_quantity) || Number(p.product_quantity) || 0;
-  const scale = !hasServing && qtyNum > 0 && qtyNum <= 1500 ? qtyNum / 100 : 1;
+  let servingScale = qtyNum > 0 && qtyNum <= 1500 ? qtyNum / 100 : 1;
+  if (hasServing && qtyNum === 0) {
+    if (nonNegNum(n.proteins_serving) > 0 && nonNegNum(n.proteins_100g) > 0) {
+      servingScale = nonNegNum(n.proteins_serving) / nonNegNum(n.proteins_100g);
+    } else if (nonNegNum(n.carbohydrates_serving) > 0 && nonNegNum(n.carbohydrates_100g) > 0) {
+      servingScale = nonNegNum(n.carbohydrates_serving) / nonNegNum(n.carbohydrates_100g);
+    }
+  }
 
   const readVal = (key, mult = 1) => {
     if (hasServing && n[`${key}_serving`] != null) {
       return nonNegNum(n[`${key}_serving`]) * mult;
     }
     if (n[`${key}_100g`] != null) {
-      return nonNegNum(n[`${key}_100g`]) * scale * mult;
+      return nonNegNum(n[`${key}_100g`]) * servingScale * mult;
     }
     return 0;
   };
 
-  let calories = readVal('energy-kcal', 1);
-  if (calories === 0) {
+  let rawCalories = readVal('energy-kcal', 1);
+  if (rawCalories === 0) {
     const kj = readVal('energy-kj', 1) || readVal('energy', 1);
-    if (kj > 0) calories = kj / 4.184;
+    if (kj > 0) rawCalories = kj / 4.184;
   }
+  const kcalPer100g =
+    nonNegNum(n['energy-kcal_100g']) ||
+    (nonNegNum(n['energy-kj_100g']) > 0 ? nonNegNum(n['energy-kj_100g']) / 4.184 : 0);
+
   const protein = readVal('proteins', 1);
   const fat = readVal('fat', 1);
   const carbs = readVal('carbohydrates', 1);
-  const fiber = readVal('fiber', 1);
-  const sugar =
-    n.sugars_serving != null || n.sugars_100g != null
-      ? readVal('sugars', 1)
-      : Math.max(0, carbs - fiber);
+  const fiber = Math.min(carbs, readVal('fiber', 1));
+  const alcohol = readVal('alcohol', 1);
+  // Japanese nutrition defines 糖質 as available carbohydrates (炭水化物 − 食物繊維), not OFF's simple sugars (糖類)
+  const sugar = carbs > 0 ? Math.max(0, carbs - fiber) : readVal('sugars', 1);
   const salt =
     n.salt_serving != null || n.salt_100g != null
       ? readVal('salt', 1)
       : readVal('sodium', 2.54);
   const satFat = readVal('saturated-fat', 1);
 
+  const reconciledCal = reconcileCalories({
+    calories: rawCalories,
+    kcalPer100g,
+    protein,
+    fat,
+    carbs,
+    fiber,
+    alcohol,
+    name
+  });
+
   let baseNutrients = {
-    calories: Math.round(calories),
+    calories: reconciledCal.calories,
     protein: Number(protein.toFixed(1)),
     fat: Number(fat.toFixed(1)),
     carbs: Number(carbs.toFixed(1)),
@@ -520,7 +611,7 @@ async function lookupBarcodeProduct(barcode) {
   };
 
   const unitLabel = String(
-    (hasServing && p.serving_size) || p.quantity || (scale === 1 ? '100gあたり' : `${qtyNum}g`)
+    (hasServing && p.serving_size) || p.quantity || (servingScale === 1 ? '100gあたり' : `${qtyNum}g`)
   )
     .trim()
     .slice(0, 40);
@@ -545,6 +636,7 @@ async function lookupBarcodeProduct(barcode) {
     found: true,
     barcode,
     estimated,
+    calorieCorrected: reconciledCal.corrected && !estimated,
     source: estimated ? 'openfoodfacts+ai' : 'openfoodfacts',
     dish: {
       instanceId: `barcode_${barcode}_${Date.now()}`,
@@ -689,6 +781,8 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, HOST, () => {
-  console.log(`Minori Care server listening on http://localhost:${PORT}`);
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
+  server.listen(PORT, HOST, () => {
+    console.log(`Spoon server listening on http://localhost:${PORT}`);
+  });
+}

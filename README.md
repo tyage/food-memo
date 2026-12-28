@@ -31,12 +31,6 @@
 | `ADMIN_EMAIL` | 環境変数で追加する管理者メールアドレス | — |
 | `PORT` | リッスンポート | `8080` |
 
-## 設計メモ
-
-- **アクセス制御**: 許可制。管理者は `admins/{email}`、利用許可ユーザーは `allowedUsers/{email}` で管理し、API（Firebase ID トークン検証）と `firestore.rules` の両方で制御しています。
-- **バーコード参照**: `userBarcodes`（自分のキャッシュ）→ Open Food Facts の順で参照します。Open Food Facts 側で品質警告がある商品や未登録商品は、成分表示ラベルを撮影して `userBarcodes` に保存できます。
-- **構成**: `server.js` + `server/`（HTTP・Auth・Gemini・OFF）、`src/`（フロントエンド、`esbuild` で `public/app.bundle.js` にバンドル）、`shared/nutritionData.js`（栄養計算・食品 DB）。
-
 ## コマンド
 
 ```bash

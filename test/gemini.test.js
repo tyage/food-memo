@@ -1,6 +1,6 @@
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseMealTextWithGemini, suggestAdviceAndAddonsWithGemini } from '../server/gemini.js';
+import { parseMealTextWithGemini, generateAdviceWithGemini } from '../server/gemini.js';
 
 function mockGeminiResponse(payloadObj, status = 200) {
   return async () => ({
@@ -42,7 +42,7 @@ describe('server/gemini AI helpers', () => {
               protein: 11.2,
               fat: 5.5,
               carbs: 60.0,
-              sugar: 65.0, // intentionally > carbs to test sugar normalization
+              sugar: 65.0,
               fiber: 5.6,
               salt: 0.7,
               satFat: 0.9,
@@ -76,51 +76,19 @@ describe('server/gemini AI helpers', () => {
     assert.equal(res.dishes[1].baseNutrients.fiber, 0);
   });
 
-  it('generates context-aware addons and filters out duplicates from current meal, same day, and excludeNames', async () => {
+  it('generates next-meal-oriented advice using current meal and same-day context', async () => {
     let capturedPrompt = '';
     const fetchImpl = async (_url, opts) => {
       const body = JSON.parse(opts.body);
       capturedPrompt = body.contents[0].parts[0].text;
       return mockGeminiResponse({
-        advice: {
-          headline: 'たんぱく質が優秀、野菜と果物を少し足すと満点に近づきます',
-          goodPoint: '食パンとゆで卵で朝のエネルギーとたんぱく質が摂れています。',
-          improvePoint: '食物繊維とビタミンCが不足気味なので、果物や生野菜を1品添えるとバランスが整います。'
-        },
-        addons: [
-          {
-            name: '食パン', // duplicate of current dish -> must be filtered
-            category: '主食',
-            unitLabel: '1枚',
-            reason: '重複テスト',
-            nutrients: { calories: 158 }
-          },
-          {
-            name: '納豆', // duplicate of otherMealsToday -> must be filtered
-            category: '主菜',
-            unitLabel: '1パック',
-            reason: '同日重複テスト',
-            nutrients: { calories: 90 }
-          },
-          {
-            name: 'キウイフルーツ 1個', // in excludeNames -> must be filtered
-            category: '果物・間食',
-            unitLabel: '1個',
-            reason: '除外テスト',
-            nutrients: { calories: 51, vitC: 71 }
-          },
-          {
-            name: 'ミニトマト 6個',
-            category: '副菜',
-            unitLabel: '6個 (90g)',
-            reason: 'パンの朝食にそのまま添えられ、不足しているビタミンCと食物繊維を27kcalで補えます。',
-            nutrients: { calories: 27, protein: 1.0, fat: 0.1, carbs: 6.5, sugar: 5.2, fiber: 1.3, vitC: 29 }
-          }
-        ]
+        headline: '昼食や夕食でたんぱく質と野菜を意識すると整います',
+        goodPoint: '食パンで朝のエネルギーをしっかり補給できています。',
+        improvePoint: '昼食や夕食で魚・卵などのたんぱく質と緑黄色野菜を意識すると、1日のバランスが整いやすくなります。'
       })();
     };
 
-    const res = await suggestAdviceAndAddonsWithGemini(
+    const res = await generateAdviceWithGemini(
       {
         scope: 'meal',
         mealType: 'breakfast',
@@ -131,18 +99,16 @@ describe('server/gemini AI helpers', () => {
             baseNutrients: { calories: 158, protein: 5.3, fat: 2.6, carbs: 28, sugar: 25.5, fiber: 2.5, salt: 0.8 }
           }
         ],
-        otherMealsToday: [{ mealType: 'lunch', dishes: ['納豆'] }],
-        profile: { goal: 'maintain', gender: 'female', targetCalories: 1950 },
-        excludeNames: ['キウイフルーツ 1個']
+        otherMealsToday: [{ mealType: 'lunch', dishes: ['鮭定食'] }],
+        profile: { goal: 'maintain', gender: 'female', targetCalories: 1950 }
       },
       { fetchImpl }
     );
 
     assert.match(capturedPrompt, /食パン/);
-    assert.match(capturedPrompt, /キウイフルーツ 1個/);
-    assert.equal(res.addons.length, 1);
-    assert.equal(res.addons[0].name, 'ミニトマト 6個');
-    assert.equal(res.addons[0].baseNutrients.calories, 27);
-    assert.ok(res.advice.headline.includes('たんぱく質'));
+    assert.match(capturedPrompt, /鮭定食/);
+    assert.match(capturedPrompt, /昼食や夕食/);
+    assert.ok(res.advice.goodPoint.includes('食パン'));
+    assert.ok(res.advice.improvePoint.includes('昼食や夕食'));
   });
 });

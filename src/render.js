@@ -5,7 +5,7 @@ import {
   sumNutrients,
   evaluateNutrition
 } from '../shared/nutritionData.js';
-import { el, showToast } from './dom.js';
+import { el } from './dom.js';
 import {
   PHOTO_PLACEHOLDER,
   state,
@@ -13,16 +13,10 @@ import {
   getTodayKey,
   formatShortDateLabel,
   formatDateNavLabel,
-  getTodayLog,
-  appendMealTitle
+  getTodayLog
 } from './state.js';
 import { scheduleAutoSave, cancelPendingAutoSave } from './storage.js';
-import {
-  buildSuggestionContext,
-  getSuggestionView,
-  ensureSuggestions,
-  instantiateDishFromAddon
-} from './suggestions.js';
+import { buildAdviceContext, getCachedAdvice, ensureAdvice } from './advice.js';
 
 let onSelectMealSlot = () => {};
 let onChangeViewDate = () => {};
@@ -61,7 +55,7 @@ function computeZoneGeometry(def, value, band) {
   return { optLeft, optWidth, fillPct: Math.max(0, Math.min(100, fillPct)) };
 }
 
-export function getEffectiveDailyDishes() {
+function getEffectiveDailyDishes() {
   const todayLog = getTodayLog();
   const combined = [];
   for (const slot of MEAL_SLOTS) {
@@ -400,95 +394,6 @@ export function renderDishesList() {
   );
 }
 
-function renderAddonsSection(sug, isDaily) {
-  if (sug.status === 'loading') {
-    const isRefreshing = sug.addons.length > 0;
-    els.addonsBox.hidden = false;
-    els.btnRefreshAddons.hidden = !isRefreshing;
-    els.btnRefreshAddons.disabled = true;
-    els.btnRefreshAddons.textContent = '考え中…';
-    els.addonsList.replaceChildren(
-      el(
-        'p',
-        { className: 'addons-status' },
-        isRefreshing ? '別の切り口で提案を考えています…' : '食事内容に合う提案を考えています…'
-      )
-    );
-    return;
-  }
-
-  if (sug.status === 'offline') {
-    els.addonsBox.hidden = false;
-    els.btnRefreshAddons.hidden = true;
-    els.addonsList.replaceChildren(
-      el('p', { className: 'addons-status' }, 'オンライン時に食事内容に合わせたちょい足し提案を表示します')
-    );
-    return;
-  }
-
-  if (sug.status === 'error') {
-    els.addonsBox.hidden = false;
-    els.btnRefreshAddons.hidden = false;
-    els.btnRefreshAddons.disabled = false;
-    els.btnRefreshAddons.textContent = '再試行';
-    els.addonsList.replaceChildren(
-      el('p', { className: 'addons-status' }, sug.errorMessage || '提案を取得できませんでした')
-    );
-    return;
-  }
-
-  if (!sug.addons || sug.addons.length === 0) {
-    els.addonsBox.hidden = true;
-    els.addonsList.replaceChildren();
-    return;
-  }
-
-  const slotObj = MEAL_SLOTS.find((s) => s.id === state.activeMealType) || MEAL_SLOTS[1];
-  els.addonsBox.hidden = false;
-  els.btnRefreshAddons.hidden = false;
-  els.btnRefreshAddons.disabled = false;
-  els.btnRefreshAddons.textContent = '別の提案';
-
-  els.addonsList.replaceChildren(
-    ...sug.addons.map((addon) => {
-      const kcal = Math.round(addon.baseNutrients?.calories || 0);
-      return el(
-        'div',
-        { className: 'addon-item' },
-        el(
-          'div',
-          { className: 'addon-info' },
-          el(
-            'div',
-            { className: 'addon-name-row' },
-            el('span', { className: 'addon-name' }, addon.name),
-            el('span', { className: 'addon-kcal tabular' }, `${kcal} kcal`)
-          ),
-          el('div', { className: 'addon-detail' }, addon.reason || addon.unitLabel || '')
-        ),
-        el(
-          'button',
-          {
-            type: 'button',
-            className: 'btn btn-secondary btn-sm',
-            onClick: () => {
-              const added = instantiateDishFromAddon(addon);
-              state.currentSession.dishes.push(added);
-              state.currentSession.isSaved = false;
-              appendMealTitle(added.name);
-              renderAll();
-              scheduleAutoSave(0);
-              const prefix = isDaily ? `${slotObj.label}に` : '';
-              showToast(`${prefix}「${added.name}」を追加しました（${kcal} kcal）`);
-            }
-          },
-          '追加する'
-        )
-      );
-    })
-  );
-}
-
 export function renderAnalysisAndCharts() {
   const isDaily = state.activeScope === 'daily';
   els.tabScopeMeal.classList.toggle('is-active', !isDaily);
@@ -501,14 +406,14 @@ export function renderAnalysisAndCharts() {
   els.analysisContent.hidden = !hasData;
   if (!hasData) return;
 
-  const ctx = buildSuggestionContext(targetDishes);
-  const sug = getSuggestionView(ctx.signature);
+  const ctx = buildAdviceContext(targetDishes);
+  const cachedAdvice = getCachedAdvice(ctx.signature);
 
   const totals = sumNutrients(targetDishes);
   const targets = computeTargets(state.profile, state.activeScope, state.activeMealType);
   const evaluation = evaluateNutrition(totals, targets, {
     scope: state.activeScope,
-    customAiAdvice: sug.advice
+    customAiAdvice: cachedAdvice
   });
 
   els.healthScoreNum.textContent = evaluation.score;
@@ -521,8 +426,6 @@ export function renderAnalysisAndCharts() {
   els.advisorHeadline.textContent = evaluation.advice.headline;
   els.adviceGoodText.textContent = evaluation.advice.goodPoint;
   els.adviceImproveText.textContent = evaluation.advice.improvePoint;
-
-  renderAddonsSection(sug, isDaily);
 
   els.kpiProtein.textContent = `${totals.protein.toFixed(1)} g`;
   els.kpiProteinSub.textContent = `目安 ${targets.protein.target} g`;
@@ -581,7 +484,7 @@ export function renderAnalysisAndCharts() {
     })
   );
 
-  ensureSuggestions(ctx, { onUpdate: renderAnalysisAndCharts });
+  ensureAdvice(ctx, { onUpdate: renderAnalysisAndCharts });
 }
 
 export function renderAll() {

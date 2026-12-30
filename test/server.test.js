@@ -69,12 +69,12 @@ describe('HTTP server routes and security boundaries', () => {
     });
     assert.equal(parseMeal.status, 401);
 
-    const suggestAddons = await rawRequest(port, '/api/suggest-addons', {
+    const advice = await rawRequest(port, '/api/advice', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ dishes: [{ name: '白米', baseNutrients: { calories: 234 } }] })
     });
-    assert.equal(suggestAddons.status, 401);
+    assert.equal(advice.status, 401);
   });
 
   it('serves index.html at / and blocks non-public or traversal paths', async () => {

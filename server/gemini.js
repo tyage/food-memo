@@ -37,14 +37,16 @@ function normalizeNutrients(raw) {
     const val = Number.isFinite(n) && n > 0 ? n : 0;
     out[def.key] = def.decimals === 0 ? Math.round(val) : Number(val.toFixed(def.decimals));
   }
-  // Ensure Japanese 糖質 consistency if carbs > 0 and sugar wasn't separated sensibly
   if (out.carbs > 0 && out.sugar > out.carbs) {
     out.sugar = Number(Math.max(0, out.carbs - out.fiber).toFixed(1));
   }
   return out;
 }
 
-function normalizeDishes(rawDishes, { idPrefix, barcodeCode = '', productNameHint = '', defaultCategory = '一品料理', defaultUnit = '1人前' }) {
+function normalizeDishes(
+  rawDishes,
+  { idPrefix, barcodeCode = '', productNameHint = '', defaultCategory = '一品料理', defaultUnit = '1人前' }
+) {
   return (Array.isArray(rawDishes) ? rawDishes : [])
     .filter((d) => d && typeof d === 'object')
     .map((d, idx) => {
@@ -62,12 +64,6 @@ function normalizeDishes(rawDishes, { idPrefix, barcodeCode = '', productNameHin
         baseNutrients
       };
     });
-}
-
-function normalizeNameKey(name) {
-  return String(name || '')
-    .toLowerCase()
-    .replace(/[\s・　()（）「」『』]/g, '');
 }
 
 async function callGeminiJson({ parts, temperature = 0.2, timeoutMs = 25000, fetchImpl = fetch }) {
@@ -266,31 +262,22 @@ ${existingList.length ? `すでにこの食事に入っている料理（参考�
   };
 }
 
-export async function suggestAdviceAndAddonsWithGemini(
-  {
-    scope = 'meal',
-    mealType = 'lunch',
-    dishes = [],
-    otherMealsToday = [],
-    profile = {},
-    excludeNames = []
-  },
+export async function generateAdviceWithGemini(
+  { scope = 'meal', mealType = 'lunch', dishes = [], otherMealsToday = [], profile = {} },
   { fetchImpl = fetch } = {}
 ) {
   const safeScope = scope === 'daily' ? 'daily' : 'meal';
   const slotObj = MEAL_SLOTS.find((s) => s.id === mealType) || MEAL_SLOTS[1];
   const validDishes = (Array.isArray(dishes) ? dishes : []).filter((d) => d && d.name).slice(0, 40);
   if (validDishes.length === 0) {
-    throw new HttpError(400, '提案対象の料理がありません。');
+    throw new HttpError(400, '分析対象の料理がありません。');
   }
 
   const totals = sumNutrients(validDishes);
   const targets = computeTargets(profile, safeScope, slotObj.id);
   const evaluation = evaluateNutrition(totals, targets, { scope: safeScope });
   const goalInfo = GOAL_PRESETS[profile?.goal] || GOAL_PRESETS.lose;
-
-  const calDiff = Math.round(targets.calories.target - totals.calories);
-  const calRemainingToMax = Math.round(targets.calories.max - totals.calories);
+  const dailyTargetKcal = Number(profile?.targetCalories) || goalInfo.defaultCalories;
 
   const dishLines = validDishes.map((d) => {
     const r = Number(d.ratio) || 1;
@@ -308,122 +295,71 @@ export async function suggestAdviceAndAddonsWithGemini(
     });
 
   const deficientLines = evaluation.deficient
-    .slice(0, 6)
+    .slice(0, 5)
     .map(
       ({ def, value, band }) =>
         `- ${def.label}: 現在 ${value}${def.unit}（目安 ${band.min}〜${band.target}${def.unit}）`
     );
 
   const excessLines = evaluation.excess
-    .slice(0, 5)
+    .slice(0, 4)
     .map(
       ({ def, value, band }) =>
         `- ${def.label}: 現在 ${value}${def.unit}（上限目安 ${band.max}${def.unit}）`
     );
 
-  const cleanExclude = (Array.isArray(excludeNames) ? excludeNames : [])
-    .map((n) => String(n || '').trim().slice(0, 80))
-    .filter(Boolean)
-    .slice(0, 15);
+  const nextMealHint =
+    safeScope === 'daily' || slotObj.id === 'dinner'
+      ? '明日の食事'
+      : slotObj.id === 'breakfast'
+        ? '昼食や夕食'
+        : '次の食事（夕食など）';
 
   const prompt = `あなたは日本の食事管理アプリの専属管理栄養士「みのり」です。
-ユーザーの実際の食事内容・時間帯・1日の流れ・14種類の栄養過不足・カロリー予算をすべて踏まえて、「ちゃんと考えて選んでくれた」と感じる実用的なアドバイスと、具体的なちょい足し提案を作成してください。
+ユーザーが記録した食事内容と14種類の栄養バランスをもとに、実用的で簡潔なフィードバックを作成してください。
 
 【現在の状況】
 - 評価対象: ${safeScope === 'daily' ? '今日の1日合計' : `この1食（${slotObj.label}）`}
-- 目標コース: ${goalInfo.label}（${profile?.gender === 'male' ? '男性基準' : '女性基準'}・1日目標 ${targets.calories.target && safeScope === 'daily' ? targets.calories.target : Number(profile?.targetCalories) || goalInfo.defaultCalories} kcal）
-- 現在のスコア: ${evaluation.score}点（PFC比 P:${evaluation.pfcPercent.p}% / F:${evaluation.pfcPercent.f}% / C:${evaluation.pfcPercent.c}%）
-- 現在のエネルギー: ${totals.calories} kcal（目標目安 ${targets.calories.target} kcal、上限 ${targets.calories.max} kcal、目標との差 ${calDiff >= 0 ? `あと+${calDiff}` : `${calDiff}`} kcal）
+- 目標コース: ${goalInfo.label}（${profile?.gender === 'male' ? '男性基準' : '女性基準'}・1日目標 ${dailyTargetKcal} kcal）
+- スコア: ${evaluation.score}点（PFC比 P:${evaluation.pfcPercent.p}% / F:${evaluation.pfcPercent.f}% / C:${evaluation.pfcPercent.c}%）
+- エネルギー: ${totals.calories} kcal（目安 ${targets.calories.target} kcal / 上限 ${targets.calories.max} kcal）
 
-【対象に含まれている料理】
+【記録された料理】
 ${dishLines.join('\n')}
 
-${otherMealLines.length ? `【同じ日の他の食事（重複提案を避ける参考）】\n${otherMealLines.join('\n')}\n` : ''}
-【不足している栄養素（不足度が大きい順）】
+${otherMealLines.length ? `【同じ日の他の食事】\n${otherMealLines.join('\n')}\n` : ''}
+【不足している栄養素】
 ${deficientLines.length ? deficientLines.join('\n') : '- 大きな不足なし'}
 
-【過剰になっている栄養素（超過度が大きい順）】
+【過剰になっている栄養素】
 ${excessLines.length ? excessLines.join('\n') : '- 大きな過剰なし'}
 
-${cleanExclude.length ? `【今回の提案から除外する品（すでに提案済みのため別の切り口にする）】\n- ${cleanExclude.join('、')}\n` : ''}
-【ちょい足し提案の厳守ルール】
-1. 今の食事のジャンル・時間帯・食べ方に本当に合う 1 品を選ぶこと。
-   - 洋食やパンの朝食に「もずく酢」のような不自然な和惣菜を勧めない。
-   - コンビニ食・外食・軽食中心ならコンビニやスーパーですぐ買い足せる現実的な 1 品にする。
-   - 和食なら相性の良い副菜・薬味・汁物・果物などにする。
-2. すでに食べている食材・同じ日の他スロットにある料理・除外リストの品（および同系統の食品）は絶対に提案しない。
-3. カロリー予算と過剰栄養素を必ず考慮する:
-   - 上限まで残り ${calRemainingToMax} kcal。${calRemainingToMax <= 80 ? 'カロリーに余裕がないため、80kcal以下の超低カロリーな野菜・果物・海藻・無糖飲料などに絞るか、栄養が十分整っていれば無理に足さず addons を空配列 [] にしてもよい。' : '無理に高カロリーな主食を足さず、不足栄養素を効率よく補える範囲に収める。'}
-   - ${evaluation.statuses.salt.status === 'excess' ? '塩分がすでに過剰なので、塩分0.3g以下の無塩・低塩食品（果物、生野菜、無塩ナッツ、無糖乳製品、カリウム豊富な食材等）のみを提案し、味噌汁や漬物・惣菜など塩分が多いものは避けること。' : '塩分が増えすぎないよう配慮すること。'}
-   - ${evaluation.statuses.fat.status === 'excess' ? '脂質がすでに過剰なので、低脂質（脂質3g以下）の食品を選ぶこと。' : ''}
-4. ワンパターン禁止。「もずく酢」「納豆」「プレーンヨーグルト」「ゆで卵」のような定番ばかりに偏らず、食材・味・調理法の相性から本当にベストな品を選ぶこと。
-5. 各提案の name は「〇〇 または △△」のような二択にせず、そのままボタン1つで記録に追加できる具体的な1品名（例:「キウイフルーツ 1個」「コンビニのカップコールスロー」「ミニトマト 6個」「冷奴（木綿 半丁）」など）にすること。
-6. 各提案の reason は「食物繊維を補給」のような雑な文言ではなく、「今の〇〇（食べている料理）に足りない△△を□□kcalで補えて、〜にも合う」のように今の食事と数値に具体的に触れた1文（35〜75文字）にすること。
-7. 提案は 0〜3 品（通常は切り口の異なる 2〜3 品、すでに88点以上でバランス十分なら 0〜1 品）。
+【ルール】
+- すでに食べ終わった記録として扱い、「今から買いに行って足そう」ではなく「${nextMealHint}でどうバランスを整えるか」という視点でアドバイスすること。
+- 実際の料理名や栄養素の傾向に触れつつ、温かく簡潔な日本語で書くこと。
 
 必ず以下のJSON形式のみで出力してください:
 {
-  "advice": {
-    "headline": "管理栄養士みのりの一言見出し（25〜38文字）",
-    "goodPoint": "今の具体的な料理名や栄養面に触れた良い点（60〜110文字）",
-    "improvePoint": "今の過不足と次のアクションの具体的なアドバイス（70〜130文字）"
-  },
-  "addons": [
-    {
-      "name": "具体的な1品名（二択禁止）",
-      "category": "主食 | 主菜 | 副菜 | 汁物 | 一品料理 | 乳製品・間食 | 果物・間食 | 市販食品 のいずれか",
-      "unitLabel": "具体的な分量（例: 1個 100g、小鉢1杯 70g、200ml 等）",
-      "reason": "今の食事にこの1品を勧める具体的な理由（35〜75文字）",
-      "nutrients": ${NUTRIENT_SCHEMA_HINT}
-    }
-  ]
+  "headline": "管理栄養士みのりの一言見出し（25〜38文字）",
+  "goodPoint": "この食事・1日の良い点（60〜110文字）",
+  "improvePoint": "${nextMealHint}で意識すると整いやすい具体的なポイント（70〜130文字）"
 }`;
 
   const parsed = await callGeminiJson({
     parts: [{ text: prompt }],
-    temperature: 0.65,
-    timeoutMs: 22000,
+    temperature: 0.4,
+    timeoutMs: 18000,
     fetchImpl
   });
 
-  const otherMealDishNames = (Array.isArray(otherMealsToday) ? otherMealsToday : []).flatMap((m) =>
-    Array.isArray(m?.dishes) ? m.dishes : []
-  );
-  const blockedKeys = new Set([
-    ...validDishes.map((d) => normalizeNameKey(d.name)),
-    ...otherMealDishNames.map((n) => normalizeNameKey(n)),
-    ...cleanExclude.map((n) => normalizeNameKey(n))
-  ]);
-
-  const addons = (Array.isArray(parsed.addons) ? parsed.addons : [])
-    .filter((a) => a && typeof a === 'object' && String(a.name || '').trim())
-    .map((a) => {
-      const name = String(a.name).trim().slice(0, 80);
-      return {
-        name,
-        category: String(a.category || '副菜').trim().slice(0, 40) || '副菜',
-        unitLabel: String(a.unitLabel || '1人前').trim().slice(0, 40) || '1人前',
-        reason: String(a.reason || '').trim().slice(0, 140),
-        baseNutrients: normalizeNutrients(a.nutrients || a.baseNutrients)
-      };
-    })
-    .filter((a) => {
-      const key = normalizeNameKey(a.name);
-      if (!key || blockedKeys.has(key)) return false;
-      blockedKeys.add(key);
-      return true;
-    })
-    .slice(0, 3);
-
-  const rawAdvice = parsed.advice || {};
   const advice =
-    rawAdvice.goodPoint && rawAdvice.improvePoint
+    parsed?.goodPoint && parsed?.improvePoint
       ? {
-          headline: String(rawAdvice.headline || '').trim().slice(0, 80),
-          goodPoint: String(rawAdvice.goodPoint).trim().slice(0, 220),
-          improvePoint: String(rawAdvice.improvePoint).trim().slice(0, 260)
+          headline: String(parsed.headline || '').trim().slice(0, 80),
+          goodPoint: String(parsed.goodPoint).trim().slice(0, 220),
+          improvePoint: String(parsed.improvePoint).trim().slice(0, 260)
         }
       : null;
 
-  return { advice, addons };
+  return { advice };
 }

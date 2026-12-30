@@ -40,8 +40,8 @@ export function parseMealTextApi(payload) {
   return requestJson('/api/parse-meal', { method: 'POST', body: payload, authRequired: true });
 }
 
-export function suggestAddonsApi(payload) {
-  return requestJson('/api/suggest-addons', { method: 'POST', body: payload, authRequired: true });
+export function fetchMealAdviceApi(payload) {
+  return requestJson('/api/advice', { method: 'POST', body: payload, authRequired: true });
 }
 
 export function lookupBarcodeApi(barcode) {

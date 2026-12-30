@@ -11,7 +11,7 @@ import {
 import {
   analyzeWithGemini,
   parseMealTextWithGemini,
-  suggestAdviceAndAddonsWithGemini
+  generateAdviceWithGemini
 } from './server/gemini.js';
 import { assessOpenFoodFactsQuality, lookupBarcodeProduct } from './server/openFoodFacts.js';
 
@@ -58,19 +58,15 @@ async function handleParseMeal(req, res) {
   return sendJson(res, 200, result);
 }
 
-async function handleSuggestAddons(req, res) {
+async function handleAdvice(req, res) {
   await requireApprovedUser(req);
-  const { scope, mealType, dishes, otherMealsToday, profile, excludeNames } = await readJsonBody(
-    req,
-    256 * 1024
-  );
-  const result = await suggestAdviceAndAddonsWithGemini({
+  const { scope, mealType, dishes, otherMealsToday, profile } = await readJsonBody(req, 256 * 1024);
+  const result = await generateAdviceWithGemini({
     scope,
     mealType,
     dishes,
     otherMealsToday,
-    profile,
-    excludeNames
+    profile
   });
   return sendJson(res, 200, result);
 }
@@ -120,8 +116,8 @@ export function createAppServer({ publicDir = PUBLIC_DIR } = {}) {
         return await handleParseMeal(req, res);
       }
 
-      if (req.method === 'POST' && url.pathname === '/api/suggest-addons') {
-        return await handleSuggestAddons(req, res);
+      if (req.method === 'POST' && url.pathname === '/api/advice') {
+        return await handleAdvice(req, res);
       }
 
       if (req.method === 'POST' && url.pathname === '/api/barcode') {

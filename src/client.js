@@ -23,14 +23,12 @@ import {
 } from './storage.js';
 import {
   setNavigationHandlers,
-  getEffectiveDailyDishes,
   renderViewShell,
   renderDateNav,
   renderSaveFooter,
   renderAnalysisAndCharts,
   renderAll
 } from './render.js';
-import { buildSuggestionContext, refreshSuggestions } from './suggestions.js';
 import {
   initAuthSync,
   updateStandaloneBrowserLink,
@@ -204,12 +202,6 @@ function bindEvents() {
   });
 
   els.dishInputForm.addEventListener('submit', handleFreeDishSubmit);
-  els.btnRefreshAddons.addEventListener('click', () => {
-    const targetDishes =
-      state.activeScope === 'daily' ? getEffectiveDailyDishes() : state.currentSession.dishes;
-    if (targetDishes.length === 0) return;
-    refreshSuggestions(buildSuggestionContext(targetDishes), { onUpdate: renderAnalysisAndCharts });
-  });
 
   for (const [btn, scope] of [
     [els.tabScopeMeal, 'meal'],

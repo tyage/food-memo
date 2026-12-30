@@ -117,7 +117,6 @@
           <div class="surface-block">
             <div class="block-header">
               <h2 class="block-title">写真</h2>
-              <span id="photo-exception-badge" class="exception-badge is-warning" hidden>簡易推定</span>
             </div>
 
             <div id="photo-dropzone" class="photo-stage">
@@ -150,17 +149,20 @@
 
             <div id="dish-list" class="dish-list"></div>
 
-            <div class="add-dish-box">
-              <label for="dish-search-input" class="sr-only">料理を追加</label>
-              <input
-                id="dish-search-input"
-                type="search"
-                class="text-input"
-                placeholder="料理名で検索して追加（例: 納豆、おにぎり）"
-                autocomplete="off"
-              />
-              <div id="search-results-dropdown" class="search-results-dropdown" hidden></div>
-            </div>
+            <form id="dish-input-form" class="add-dish-form">
+              <label for="dish-free-input" class="sr-only">食べたものを自由に入力して追加</label>
+              <div class="add-dish-row">
+                <input
+                  id="dish-free-input"
+                  type="text"
+                  class="text-input"
+                  maxlength="300"
+                  placeholder="食べたものを自由に入力（例: 納豆ごはん・ゆで卵1個）"
+                  autocomplete="off"
+                />
+                <button id="btn-add-dish-ai" type="submit" class="btn btn-secondary">追加</button>
+              </div>
+            </form>
 
             <div id="save-footer-row" class="save-footer-row" hidden>
               <span id="save-status-text" class="save-status-text"></span>
@@ -219,7 +221,10 @@
               </div>
 
               <div id="addons-box" class="addons-section" hidden>
-                <h4 class="sub-heading">ちょい足し提案</h4>
+                <div class="addons-header">
+                  <h4 class="sub-heading">ちょい足し提案</h4>
+                  <button id="btn-refresh-addons" type="button" class="btn-text" hidden>別の提案</button>
+                </div>
                 <div id="addons-list" class="addons-list"></div>
               </div>
             </div>

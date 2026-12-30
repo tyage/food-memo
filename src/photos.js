@@ -1,4 +1,4 @@
-import { MEAL_SLOTS, buildSmartDemoFallback } from '../shared/nutritionData.js';
+import { MEAL_SLOTS } from '../shared/nutritionData.js';
 import { auth } from './firebase.js';
 import { analyzeMealImage } from './api.js';
 import { showToast } from './dom.js';
@@ -34,39 +34,17 @@ function prepareImageFile(file) {
           const canvas = document.createElement('canvas');
           canvas.width = w;
           canvas.height = h;
-          const ctx = canvas.getContext('2d');
-          ctx.drawImage(img, 0, 0, w, h);
-          return { ctx, width: w, height: h, dataUrl: canvas.toDataURL('image/jpeg', quality) };
+          canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+          return canvas.toDataURL('image/jpeg', quality);
         };
 
-        const full = renderToCanvas(1024, 0.84);
-        const thumb = renderToCanvas(360, 0.68);
-        const sampleData = full.ctx.getImageData(0, 0, full.width, full.height).data;
-
-        let greenPx = 0;
-        let warmPx = 0;
-        let brightPx = 0;
-        let totalSampled = 0;
-        for (let i = 0; i < sampleData.length; i += 64) {
-          const r = sampleData[i];
-          const g = sampleData[i + 1];
-          const b = sampleData[i + 2];
-          totalSampled++;
-          if (g > r + 14 && g > b + 12) greenPx++;
-          if (r > g + 16 && r > b + 22) warmPx++;
-          if ((r + g + b) / 3 > 175) brightPx++;
-        }
-
+        const dataUrl = renderToCanvas(1024, 0.84);
+        const thumbnailUrl = renderToCanvas(360, 0.68);
         resolve({
-          dataUrl: full.dataUrl,
-          thumbnailUrl: thumb.dataUrl,
-          base64: full.dataUrl.split(',')[1],
-          mimeType: 'image/jpeg',
-          colorHint: {
-            greenRatio: greenPx / Math.max(1, totalSampled),
-            warmRatio: warmPx / Math.max(1, totalSampled),
-            brightRatio: brightPx / Math.max(1, totalSampled)
-          }
+          dataUrl,
+          thumbnailUrl,
+          base64: dataUrl.split(',')[1],
+          mimeType: 'image/jpeg'
         });
       };
       img.src = reader.result;
@@ -75,70 +53,39 @@ function prepareImageFile(file) {
   });
 }
 
-async function analyzeSinglePhoto({ file, prepared, slotLabel, barcodeCapture }) {
-  const fallbackParams = {
-    fileName: file.name || '',
-    colorHint: prepared.colorHint,
-    mealType: state.activeMealType
-  };
-  if (!navigator.onLine) {
-    return { result: buildSmartDemoFallback(fallbackParams) };
-  }
-
-  try {
-    const payload = {
-      imageBase64: prepared.base64,
-      mimeType: prepared.mimeType,
-      fileName: file.name || '',
-      colorHint: prepared.colorHint,
-      mealType: slotLabel,
-      profile: state.profile,
-      ...(barcodeCapture?.barcode
-        ? {
-            barcodeContext: {
-              barcode: barcodeCapture.barcode,
-              productNameHint: barcodeCapture.productNameHint || ''
-            }
+async function analyzeSinglePhoto({ prepared, slotLabel, barcodeCapture }) {
+  const payload = {
+    imageBase64: prepared.base64,
+    mimeType: prepared.mimeType,
+    mealType: slotLabel,
+    profile: state.profile,
+    ...(barcodeCapture?.barcode
+      ? {
+          barcodeContext: {
+            barcode: barcodeCapture.barcode,
+            productNameHint: barcodeCapture.productNameHint || ''
           }
-        : {})
+        }
+      : {})
+  };
+  const res = await analyzeMealImage(payload);
+  if (!res.ok || !res.data?.dishes?.length) {
+    return {
+      error: res.data?.error || '写真の解析に失敗しました。別の写真でお試しください',
+      fatal: res.status === 401 || res.status === 403 || res.status === 429 || res.status === 503
     };
-    const res = await analyzeMealImage(payload);
-    if (res.status === 401 || res.status === 403) {
-      return { authError: res.data?.error || '利用許可が必要です' };
-    }
-    return { result: res.ok && res.data ? res.data : buildSmartDemoFallback(fallbackParams) };
-  } catch {
-    return { result: buildSmartDemoFallback(fallbackParams) };
   }
-}
-
-function announcePhotoOutcome({
-  addedPhotos,
-  addedDishCount,
-  sawFallback,
-  sawRateLimit,
-  lastTitle,
-  cachedBarcodeDish
-}) {
-  if (!navigator.onLine) {
-    showToast('オフラインのため簡易推定で追加し、ローカルに保存しました');
-  } else if (sawRateLimit) {
-    showToast('AI解析が混み合っているため簡易推定で追加しました。メニューを調整できます');
-  } else if (sawFallback) {
-    showToast('簡易推定でメニューを追加しました。必要に応じて調整してください');
-  } else if (cachedBarcodeDish) {
-    const kcal = Math.round(cachedBarcodeDish.baseNutrients?.calories || 0);
-    showToast(`「${cachedBarcodeDish.name}」を追加し、バーコードを記憶しました（${kcal} kcal）`);
-  } else if (addedPhotos > 1) {
-    showToast(`写真${addedPhotos}枚から${addedDishCount}品を追加し、自動保存しました`);
-  } else {
-    showToast(`「${lastTitle || '食事'}」を追加し、自動保存しました`);
-  }
+  return { result: res.data };
 }
 
 export async function handlePhotoFiles(fileList, barcodeCapture = null) {
   const files = Array.from(fileList || []).filter(Boolean);
   if (files.length === 0 || !auth.currentUser || state.authPhase !== 'approved') return;
+
+  if (!navigator.onLine) {
+    showToast('オフラインのため写真のAI解析ができません。オンライン時にお試しください');
+    return;
+  }
 
   const isBarcodeLabel = Boolean(barcodeCapture?.barcode);
   const remainingSlots = MAX_PHOTOS_PER_MEAL - state.currentSession.photos.length;
@@ -152,14 +99,11 @@ export async function handlePhotoFiles(fileList, barcodeCapture = null) {
   }
 
   const slotObj = MEAL_SLOTS.find((s) => s.id === state.activeMealType) || MEAL_SLOTS[1];
-  const outcome = {
-    addedPhotos: 0,
-    addedDishCount: 0,
-    sawFallback: false,
-    sawRateLimit: false,
-    lastTitle: '',
-    cachedBarcodeDish: null
-  };
+  let addedPhotos = 0;
+  let addedDishCount = 0;
+  let lastTitle = '';
+  let cachedBarcodeDish = null;
+  let lastError = '';
 
   try {
     els.scanOverlay.hidden = false;
@@ -177,18 +121,17 @@ export async function handlePhotoFiles(fileList, barcodeCapture = null) {
         els.mealPhotoImg.src = prepared.dataUrl;
       }
 
-      const { result, authError } = await analyzeSinglePhoto({
-        file,
+      const { result, error, fatal } = await analyzeSinglePhoto({
         prepared,
         slotLabel: slotObj.label,
         barcodeCapture
       });
-      if (authError) {
-        showToast(authError);
-        break;
+      if (error) {
+        lastError = error;
+        if (fatal) break;
+        continue;
       }
 
-      const isMulti = state.currentSession.photos.length > 0 || state.currentSession.dishes.length > 0;
       if (state.currentSession.photos.length < MAX_PHOTOS_PER_MEAL) {
         state.currentSession.photos.push({
           id: `photo_${Date.now()}_${idx}`,
@@ -196,48 +139,49 @@ export async function handlePhotoFiles(fileList, barcodeCapture = null) {
           thumbnailUrl: prepared.thumbnailUrl
         });
         state.currentSession.activePhotoIndex = state.currentSession.photos.length - 1;
-        outcome.addedPhotos++;
+        addedPhotos++;
       }
       state.currentSession.isSaved = false;
 
-      const newDishes = (result.dishes || []).map((d, dIdx) => ({
+      const newDishes = result.dishes.map((d, dIdx) => ({
         ...d,
         ...(isBarcodeLabel && dIdx === 0 ? { barcode: barcodeCapture.barcode } : {}),
         instanceId: `${d.instanceId || 'dish'}_${Date.now()}_${idx}_${dIdx}`
       }));
       state.currentSession.dishes.push(...newDishes);
-      outcome.addedDishCount += newDishes.length;
+      addedDishCount += newDishes.length;
 
-      if (isBarcodeLabel && result.mode === 'ai' && newDishes.length > 0) {
+      if (isBarcodeLabel && newDishes.length > 0) {
         const savedOk = await saveUserBarcode(barcodeCapture.barcode, newDishes[0]);
-        if (savedOk) outcome.cachedBarcodeDish = newDishes[0];
+        if (savedOk) cachedBarcodeDish = newDishes[0];
       }
 
       const newTitle = (result.mealTitle || '').trim();
       if (newTitle) {
-        outcome.lastTitle = newTitle;
+        lastTitle = newTitle;
         appendMealTitle(newTitle);
       }
-
-      if (result.mode !== 'ai') {
-        outcome.sawFallback = true;
-        if (result.visionErrorStatus === 429) outcome.sawRateLimit = true;
-      }
-      state.currentSession.isFallback = state.currentSession.isFallback || result.mode !== 'ai';
-      state.currentSession.customAiAdvice =
-        !isMulti && targetFiles.length === 1 ? result.customAiAdvice || null : null;
     }
 
-    if (outcome.addedPhotos > 0 || outcome.addedDishCount > 0) {
+    if (addedPhotos > 0 || addedDishCount > 0) {
       if (state.activeScope === 'daily') {
         state.activeScope = 'meal';
         syncUrlState();
       }
       renderAll();
       scheduleAutoSave(0);
-      announcePhotoOutcome(outcome);
+
+      if (cachedBarcodeDish) {
+        const kcal = Math.round(cachedBarcodeDish.baseNutrients?.calories || 0);
+        showToast(`「${cachedBarcodeDish.name}」を追加し、バーコードを記憶しました（${kcal} kcal）`);
+      } else if (addedPhotos > 1) {
+        showToast(`写真${addedPhotos}枚から${addedDishCount}品を追加し、自動保存しました`);
+      } else {
+        showToast(`「${lastTitle || '食事'}」を追加し、自動保存しました`);
+      }
     } else {
       renderAll();
+      if (lastError) showToast(lastError);
     }
   } catch (err) {
     console.error(err);

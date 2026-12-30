@@ -762,10 +762,19 @@ select {
   color: var(--danger);
 }
 
-/* Search Input & Dropdown */
-.add-dish-box {
-  position: relative;
+/* Free-text Dish Input */
+.add-dish-form {
   margin-top: 0.85rem;
+}
+
+.add-dish-row {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.add-dish-row .text-input {
+  flex: 1;
+  min-width: 0;
 }
 
 .text-input {
@@ -783,55 +792,10 @@ select {
   outline-offset: -1px;
 }
 
-.search-results-dropdown {
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: calc(100% + 4px);
-  z-index: 15;
-  background: var(--bg-surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  max-height: 240px;
-  overflow-y: auto;
-}
-
-.search-result-item {
-  width: 100%;
-  text-align: left;
-  padding: 0.65rem 0.75rem;
-  border: none;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-surface);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  cursor: pointer;
-}
-
-.search-result-item:last-child {
-  border-bottom: none;
-}
-
-.search-result-item:hover {
-  background: var(--bg-subtle);
-}
-
-.search-result-name {
-  font-size: 0.88rem;
-  font-weight: 500;
-}
-
-.search-result-kcal {
-  font-size: 0.8rem;
-  color: var(--text-secondary);
-  flex-shrink: 0;
-}
-
-.search-result-empty {
+.text-input:disabled,
+.btn:disabled {
+  opacity: 0.55;
   cursor: default;
-  color: var(--text-secondary);
 }
 
 .save-footer-row {
@@ -995,6 +959,24 @@ select {
   border-top: 1px solid var(--border);
 }
 
+.addons-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.55rem;
+}
+
+.addons-header .sub-heading {
+  margin-bottom: 0;
+}
+
+.addons-status {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+}
+
 .addons-list {
   display: flex;
   flex-direction: column;
@@ -1005,7 +987,7 @@ select {
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  padding: 0.55rem 0;
+  padding: 0.6rem 0;
   border-bottom: 1px solid var(--border);
 }
 
@@ -1016,6 +998,14 @@ select {
 
 .addon-info {
   min-width: 0;
+  flex: 1;
+}
+
+.addon-name-row {
+  display: flex;
+  align-items: baseline;
+  gap: 0.45rem;
+  flex-wrap: wrap;
 }
 
 .addon-name {
@@ -1023,9 +1013,16 @@ select {
   font-weight: 600;
 }
 
+.addon-kcal {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+}
+
 .addon-detail {
   font-size: 0.78rem;
   color: var(--text-secondary);
+  margin-top: 0.15rem;
+  line-height: 1.45;
 }
 
 /* PFC Balance (single straight bar + 3-column readout) */

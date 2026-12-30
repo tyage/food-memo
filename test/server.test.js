@@ -61,6 +61,20 @@ describe('HTTP server routes and security boundaries', () => {
       body: JSON.stringify({ imageBase64: 'abc' })
     });
     assert.equal(analyze.status, 401);
+
+    const parseMeal = await rawRequest(port, '/api/parse-meal', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: '納豆ごはん' })
+    });
+    assert.equal(parseMeal.status, 401);
+
+    const suggestAddons = await rawRequest(port, '/api/suggest-addons', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dishes: [{ name: '白米', baseNutrients: { calories: 234 } }] })
+    });
+    assert.equal(suggestAddons.status, 401);
   });
 
   it('serves index.html at / and blocks non-public or traversal paths', async () => {

@@ -21,7 +21,6 @@ let pendingBarcodeIssue = null;
 function addBarcodeDishToSession(dish, toastMessage) {
   state.currentSession.dishes.push(dish);
   state.currentSession.isSaved = false;
-  state.currentSession.customAiAdvice = null;
   appendMealTitle(dish.name);
   if (state.activeScope === 'daily') {
     state.activeScope = 'meal';
@@ -144,7 +143,7 @@ export async function lookupBarcode(rawCode) {
 
   if (!navigator.onLine) {
     els.barcodeStatus.textContent =
-      'オフラインのため未記憶のバーコードは検索できません。記憶済みの商品か料理名検索から追加してください';
+      'オフラインのため未記憶のバーコードは検索できません。記憶済みの商品から追加してください';
     return;
   }
 

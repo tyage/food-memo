@@ -1,7 +1,6 @@
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildSmartDemoFallback } from './shared/nutritionData.js';
 import { HttpError, sendJson, readJsonBody, serveStaticFile } from './server/http.js';
 import {
   extractBearerToken,
@@ -9,7 +8,11 @@ import {
   checkUserApproval,
   proxyFirebaseAuth
 } from './server/firebaseAuth.js';
-import { analyzeWithGemini } from './server/geminiVision.js';
+import {
+  analyzeWithGemini,
+  parseMealTextWithGemini,
+  suggestAdviceAndAddonsWithGemini
+} from './server/gemini.js';
 import { assessOpenFoodFactsQuality, lookupBarcodeProduct } from './server/openFoodFacts.js';
 
 export { assessOpenFoodFactsQuality, lookupBarcodeProduct };
@@ -32,29 +35,44 @@ async function requireApprovedUser(req) {
 
 async function handleAnalyze(req, res) {
   await requireApprovedUser(req);
-  const { imageBase64, mimeType, fileName, colorHint, mealType, profile, barcodeContext } =
-    await readJsonBody(req);
+  const { imageBase64, mimeType, mealType, profile, barcodeContext } = await readJsonBody(req);
   if (!imageBase64) throw new HttpError(400, '画像データが見つかりません。');
 
-  if (process.env.GEMINI_API_KEY) {
-    try {
-      const aiResult = await analyzeWithGemini({
-        imageBase64,
-        mimeType,
-        mealType,
-        profile,
-        barcodeContext
-      });
-      if (aiResult?.dishes?.length > 0) return sendJson(res, 200, aiResult);
-    } catch (apiErr) {
-      console.error('Vision API error:', apiErr.message);
-      return sendJson(res, 200, {
-        ...buildSmartDemoFallback({ fileName, colorHint, mealType }),
-        visionErrorStatus: apiErr.statusCode || 500
-      });
-    }
+  const aiResult = await analyzeWithGemini({
+    imageBase64,
+    mimeType,
+    mealType,
+    profile,
+    barcodeContext
+  });
+  if (!aiResult?.dishes?.length) {
+    throw new HttpError(422, '写真から料理を認識できませんでした。別の写真でお試しください。');
   }
-  return sendJson(res, 200, buildSmartDemoFallback({ fileName, colorHint, mealType }));
+  return sendJson(res, 200, aiResult);
+}
+
+async function handleParseMeal(req, res) {
+  await requireApprovedUser(req);
+  const { text, mealType, profile, existingDishes } = await readJsonBody(req, 64 * 1024);
+  const result = await parseMealTextWithGemini({ text, mealType, profile, existingDishes });
+  return sendJson(res, 200, result);
+}
+
+async function handleSuggestAddons(req, res) {
+  await requireApprovedUser(req);
+  const { scope, mealType, dishes, otherMealsToday, profile, excludeNames } = await readJsonBody(
+    req,
+    256 * 1024
+  );
+  const result = await suggestAdviceAndAddonsWithGemini({
+    scope,
+    mealType,
+    dishes,
+    otherMealsToday,
+    profile,
+    excludeNames
+  });
+  return sendJson(res, 200, result);
 }
 
 async function handleBarcode(req, res) {
@@ -96,6 +114,14 @@ export function createAppServer({ publicDir = PUBLIC_DIR } = {}) {
 
       if (req.method === 'POST' && url.pathname === '/api/analyze') {
         return await handleAnalyze(req, res);
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/parse-meal') {
+        return await handleParseMeal(req, res);
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/suggest-addons') {
+        return await handleSuggestAddons(req, res);
       }
 
       if (req.method === 'POST' && url.pathname === '/api/barcode') {

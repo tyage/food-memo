@@ -1,7 +1,7 @@
-import { GOAL_PRESETS, FOOD_DATABASE, instantiateDishFromDb } from '../shared/nutritionData.js';
-import { handleFirestoreError } from './firebase.js';
-import { fetchServerStatus } from './api.js';
-import { el, showToast } from './dom.js';
+import { GOAL_PRESETS, MEAL_SLOTS, sumNutrients } from '../shared/nutritionData.js';
+import { auth, handleFirestoreError } from './firebase.js';
+import { fetchServerStatus, parseMealTextApi } from './api.js';
+import { showToast } from './dom.js';
 import {
   toDateKey,
   getTodayKey,
@@ -10,6 +10,7 @@ import {
   loadSavedIntoSession,
   syncUrlState,
   getTodayLog,
+  appendMealTitle,
   state,
   els
 } from './state.js';
@@ -22,12 +23,14 @@ import {
 } from './storage.js';
 import {
   setNavigationHandlers,
+  getEffectiveDailyDishes,
   renderViewShell,
   renderDateNav,
   renderSaveFooter,
   renderAnalysisAndCharts,
   renderAll
 } from './render.js';
+import { buildSuggestionContext, refreshSuggestions } from './suggestions.js';
 import {
   initAuthSync,
   updateStandaloneBrowserLink,
@@ -41,6 +44,8 @@ import { closeCameraModal, initPhotoUI } from './photos.js';
 import { closeBarcodeModal, initBarcodeUI } from './barcode.js';
 
 export { handleFirestoreError };
+
+let isParsingDishText = false;
 
 function selectMealSlot(slotId) {
   if (slotId !== state.activeMealType) flushPendingAutoSave();
@@ -93,53 +98,76 @@ function syncRecommendedGoalCalories() {
   }
 }
 
-function updateSearchDropdown(queryText) {
-  const q = queryText.trim().toLowerCase();
-  if (!q) {
-    els.searchResultsDropdown.hidden = true;
+async function handleFreeDishSubmit(e) {
+  e.preventDefault();
+  const text = els.dishFreeInput.value.trim();
+  if (!text || !auth.currentUser || state.authPhase !== 'approved' || isParsingDishText) return;
+
+  if (!navigator.onLine) {
+    showToast('オフラインのため自由入力のAI解析は使えません');
     return;
   }
 
-  const matches = FOOD_DATABASE.filter(
-    (item) =>
-      item.name.toLowerCase().includes(q) ||
-      (item.keywords || []).some((k) => k.toLowerCase().includes(q))
-  ).slice(0, 8);
+  isParsingDishText = true;
+  els.dishFreeInput.disabled = true;
+  els.btnAddDishAi.disabled = true;
+  els.btnAddDishAi.textContent = '解析中…';
 
-  if (matches.length === 0) {
-    els.searchResultsDropdown.replaceChildren(
-      el('div', { className: 'search-result-item search-result-empty' }, '一致する料理がありません')
+  try {
+    const slotObj = MEAL_SLOTS.find((s) => s.id === state.activeMealType) || MEAL_SLOTS[1];
+    const res = await parseMealTextApi({
+      text,
+      mealType: slotObj.label,
+      profile: state.profile,
+      existingDishes: state.currentSession.dishes.map((d) => d.name)
+    });
+
+    if (res.status === 401 || res.status === 403) {
+      showToast(res.data?.error || '利用許可が必要です');
+      return;
+    }
+    if (!res.ok) {
+      showToast(res.data?.error || '入力内容の解析に失敗しました');
+      return;
+    }
+
+    const parsedDishes = Array.isArray(res.data?.dishes) ? res.data.dishes : [];
+    if (parsedDishes.length === 0) {
+      showToast('料理として読み取れませんでした。別の表現でお試しください');
+      return;
+    }
+
+    const newDishes = parsedDishes.map((d, idx) => ({
+      ...d,
+      instanceId: `${d.instanceId || 'text_dish'}_${Date.now()}_${idx}`
+    }));
+    state.currentSession.dishes.push(...newDishes);
+    state.currentSession.isSaved = false;
+    appendMealTitle(res.data?.mealTitle || newDishes[0].name);
+    els.dishFreeInput.value = '';
+
+    if (state.activeScope === 'daily') {
+      state.activeScope = 'meal';
+      syncUrlState();
+    }
+    renderAll();
+    scheduleAutoSave(0);
+
+    const addedKcal = Math.round(sumNutrients(newDishes).calories);
+    showToast(
+      newDishes.length === 1
+        ? `「${newDishes[0].name}」を追加しました（${addedKcal} kcal）`
+        : `${newDishes.length}品を追加しました（合計 ${addedKcal} kcal）`
     );
-    els.searchResultsDropdown.hidden = false;
-    return;
+  } catch (err) {
+    console.error('Free text parse error:', err);
+    showToast('解析に失敗しました。通信状況を確認して再度お試しください');
+  } finally {
+    isParsingDishText = false;
+    els.dishFreeInput.disabled = false;
+    els.btnAddDishAi.disabled = false;
+    els.btnAddDishAi.textContent = '追加';
   }
-
-  els.searchResultsDropdown.replaceChildren(
-    ...matches.map((food) =>
-      el(
-        'button',
-        {
-          type: 'button',
-          className: 'search-result-item',
-          onClick: () => {
-            const added = instantiateDishFromDb(food.id, 1.0);
-            if (!added) return;
-            state.currentSession.dishes.push(added);
-            state.currentSession.customAiAdvice = null;
-            state.currentSession.isSaved = false;
-            els.dishSearchInput.value = '';
-            els.searchResultsDropdown.hidden = true;
-            renderAll();
-            scheduleAutoSave(0);
-            showToast(`「${added.name}」を追加しました`);
-          }
-        },
-        el('span', { className: 'search-result-name' }, food.name),
-        el('span', { className: 'search-result-kcal tabular' }, `${food.nutrients.calories} kcal`)
-      )
-    )
-  );
-  els.searchResultsDropdown.hidden = false;
 }
 
 function bindEvents() {
@@ -175,9 +203,12 @@ function bindEvents() {
     await saveUserGoalProfile(state.profile);
   });
 
-  els.dishSearchInput.addEventListener('input', (e) => updateSearchDropdown(e.target.value));
-  document.addEventListener('click', (e) => {
-    if (!e.target.closest('.add-dish-box')) els.searchResultsDropdown.hidden = true;
+  els.dishInputForm.addEventListener('submit', handleFreeDishSubmit);
+  els.btnRefreshAddons.addEventListener('click', () => {
+    const targetDishes =
+      state.activeScope === 'daily' ? getEffectiveDailyDishes() : state.currentSession.dishes;
+    if (targetDishes.length === 0) return;
+    refreshSuggestions(buildSuggestionContext(targetDishes), { onUpdate: renderAnalysisAndCharts });
   });
 
   for (const [btn, scope] of [
@@ -231,11 +262,12 @@ function bindEvents() {
   updateConnectivityUI();
   window.addEventListener('online', () => {
     updateConnectivityUI();
+    if (state.authPhase === 'approved') renderAnalysisAndCharts();
     showToast('オンラインに復帰しました。記録を同期します');
   });
   window.addEventListener('offline', () => {
     updateConnectivityUI();
-    showToast('オフラインです（閲覧・記憶済みバーコード・手動追加はそのまま使えます）');
+    showToast('オフラインです（閲覧・記憶済みバーコードの追加はそのまま使えます）');
   });
 
   let lastKnownToday = getTodayKey();

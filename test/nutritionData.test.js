@@ -3,11 +3,36 @@ import assert from 'node:assert/strict';
 import {
   NUTRIENT_DEFS,
   computeTargets,
-  instantiateDishFromDb,
   sumNutrients,
-  evaluateNutrition,
-  buildSmartDemoFallback
+  evaluateNutrition
 } from '../shared/nutritionData.js';
+
+const RICE = {
+  name: '白米ごはん',
+  ratio: 1.0,
+  baseNutrients: {
+    calories: 234, protein: 3.8, fat: 0.5, carbs: 55.7, sugar: 53.4, fiber: 2.3,
+    salt: 0, satFat: 0.15, calcium: 5, iron: 0.2, vitA: 0, vitB1: 0.03, vitB2: 0.02, vitC: 0
+  }
+};
+
+const CHICKEN = {
+  name: '鶏むね肉のグリル',
+  ratio: 1.0,
+  baseNutrients: {
+    calories: 198, protein: 31.2, fat: 6.4, carbs: 1.2, sugar: 1.2, fiber: 0,
+    salt: 0.9, satFat: 1.8, calcium: 12, iron: 0.6, vitA: 20, vitB1: 0.12, vitB2: 0.14, vitC: 2
+  }
+};
+
+const SPINACH = {
+  name: 'ほうれん草のおひたし',
+  ratio: 1.0,
+  baseNutrients: {
+    calories: 26, protein: 2.4, fat: 0.3, carbs: 3.4, sugar: 0.8, fiber: 2.6,
+    salt: 0.6, satFat: 0.04, calcium: 58, iron: 1.6, vitA: 380, vitB1: 0.08, vitB2: 0.14, vitC: 24
+  }
+};
 
 describe('nutritionData calculations', () => {
   it('computes all 14 nutrient target bands for male/female and meal/daily scopes', () => {
@@ -30,26 +55,19 @@ describe('nutritionData calculations', () => {
   });
 
   it('sums dish nutrients respecting portion ratios', () => {
-    const rice = instantiateDishFromDb('white_rice', 0.5);
-    const egg = instantiateDishFromDb('soft_boiled_egg', 1.5);
-    assert.ok(rice && egg);
+    const halfRice = { ...RICE, ratio: 0.5 };
+    const bigChicken = { ...CHICKEN, ratio: 1.5 };
 
-    const totals = sumNutrients([rice, egg]);
-    const expectedCal = Math.round(rice.baseNutrients.calories * 0.5 + egg.baseNutrients.calories * 1.5);
+    const totals = sumNutrients([halfRice, bigChicken]);
+    const expectedCal = Math.round(RICE.baseNutrients.calories * 0.5 + CHICKEN.baseNutrients.calories * 1.5);
     assert.equal(totals.calories, expectedCal);
-    assert.ok(totals.protein > 0);
+    assert.ok(totals.protein > 45);
   });
 
-  it('evaluates nutrition into 0-100 score, PFC percent summing to 100, and 14 statuses', () => {
-    const dishes = [
-      instantiateDishFromDb('white_rice', 1.0),
-      instantiateDishFromDb('grilled_chicken_breast', 1.0),
-      instantiateDishFromDb('spinach_ohitashi', 1.0),
-      instantiateDishFromDb('miso_soup_tofu_wakame', 1.0)
-    ];
-    const totals = sumNutrients(dishes);
+  it('evaluates nutrition into 0-100 score, PFC percent summing to 100, and severity-sorted gaps', () => {
+    const totals = sumNutrients([RICE, CHICKEN, SPINACH]);
     const targets = computeTargets({ gender: 'female', goal: 'lose', targetCalories: 1650 }, 'meal', 'lunch');
-    const evaluation = evaluateNutrition(totals, targets, { scope: 'meal', goal: 'lose' });
+    const evaluation = evaluateNutrition(totals, targets, { scope: 'meal' });
 
     assert.ok(evaluation.score >= 18 && evaluation.score <= 100);
     assert.equal(evaluation.pfcPercent.p + evaluation.pfcPercent.f + evaluation.pfcPercent.c, 100);
@@ -57,11 +75,10 @@ describe('nutritionData calculations', () => {
     assert.ok(evaluation.advice.headline.length > 0);
     assert.ok(evaluation.advice.goodPoint.length > 0);
     assert.ok(evaluation.advice.improvePoint.length > 0);
-  });
 
-  it('builds deterministic demo fallback with valid dishes', () => {
-    const fallback = buildSmartDemoFallback({ fileName: 'curry_lunch.jpg', mealType: 'lunch' });
-    assert.equal(fallback.mode, 'demo');
-    assert.ok(fallback.dishes.length > 0);
+    // Deficient items must be sorted descending by gapRatio
+    for (let i = 1; i < evaluation.deficient.length; i++) {
+      assert.ok(evaluation.deficient[i - 1].gapRatio >= evaluation.deficient[i].gapRatio);
+    }
   });
 });

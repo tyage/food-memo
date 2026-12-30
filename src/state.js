@@ -78,10 +78,8 @@ export function createEmptySession() {
     photos: [],
     activePhotoIndex: 0,
     mealTitle: '',
-    isFallback: false,
     isSaved: false,
-    dishes: [],
-    customAiAdvice: null
+    dishes: []
   };
 }
 
@@ -100,10 +98,8 @@ export function loadSavedIntoSession(saved) {
     })),
     activePhotoIndex: 0,
     mealTitle: saved.mealTitle || '',
-    isFallback: false,
     isSaved: true,
-    dishes: structuredClone(saved.dishes || []),
-    customAiAdvice: null
+    dishes: structuredClone(saved.dishes || [])
   };
 }
 
@@ -177,7 +173,6 @@ export const els = {
   mealSlotsBar: $('meal-slots-bar'),
   loggedDatesStrip: $('logged-dates-strip'),
 
-  photoExceptionBadge: $('photo-exception-badge'),
   mealPhotoImg: $('meal-photo-img'),
   scanOverlay: $('scan-overlay'),
   scanOverlayLabel: $('scan-overlay-label'),
@@ -191,8 +186,9 @@ export const els = {
   btnTriggerBarcode: $('btn-trigger-barcode'),
   dishCountCaption: $('dish-count-caption'),
   dishList: $('dish-list'),
-  dishSearchInput: $('dish-search-input'),
-  searchResultsDropdown: $('search-results-dropdown'),
+  dishInputForm: $('dish-input-form'),
+  dishFreeInput: $('dish-free-input'),
+  btnAddDishAi: $('btn-add-dish-ai'),
   saveFooterRow: $('save-footer-row'),
   saveStatusText: $('save-status-text'),
   btnRetrySave: $('btn-retry-save'),
@@ -208,6 +204,7 @@ export const els = {
   adviceGoodText: $('advice-good-text'),
   adviceImproveText: $('advice-improve-text'),
   addonsBox: $('addons-box'),
+  btnRefreshAddons: $('btn-refresh-addons'),
   addonsList: $('addons-list'),
   pfcRatioReadout: $('pfc-ratio-readout'),
   pfcSegP: $('pfc-seg-p'),

@@ -36,6 +36,14 @@ export function analyzeMealImage(payload) {
   return requestJson('/api/analyze', { method: 'POST', body: payload, authRequired: true });
 }
 
+export function parseMealTextApi(payload) {
+  return requestJson('/api/parse-meal', { method: 'POST', body: payload, authRequired: true });
+}
+
+export function suggestAddonsApi(payload) {
+  return requestJson('/api/suggest-addons', { method: 'POST', body: payload, authRequired: true });
+}
+
 export function lookupBarcodeApi(barcode) {
   return requestJson('/api/barcode', { method: 'POST', body: { barcode }, authRequired: true });
 }

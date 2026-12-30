@@ -2,7 +2,7 @@ import {
   NUTRIENT_DEFS,
   GOAL_PRESETS,
   MEAL_SLOTS,
-  computeLoggedMealRatio,
+  isDailyEvaluationFinal,
   computeTargets,
   sumNutrients,
   evaluateNutrition
@@ -264,19 +264,24 @@ ${existingList.length ? `すでにこの食事に入っている料理（参考�
 }
 
 export async function generateAdviceWithGemini(
-  { scope = 'current', loggedMealIds = [], dishes = [], profile = {} },
+  { loggedMealIds = [], isPastDate = false, dishes = [], profile = {} },
   { fetchImpl = fetch } = {}
 ) {
-  const safeScope = scope === 'daily' ? 'daily' : 'current';
   const validDishes = (Array.isArray(dishes) ? dishes : []).filter((d) => d && d.name).slice(0, 40);
   if (validDishes.length === 0) {
     throw new HttpError(400, '分析対象の料理がありません。');
   }
 
-  const ratio = safeScope === 'daily' ? 1.0 : computeLoggedMealRatio(loggedMealIds);
+  const safeMealIds = Array.isArray(loggedMealIds) ? loggedMealIds : [];
   const totals = sumNutrients(validDishes);
-  const targets = computeTargets(profile, safeScope, ratio);
-  const evaluation = evaluateNutrition(totals, targets, { scope: safeScope });
+  const targets = computeTargets(profile);
+  const isFinal = isDailyEvaluationFinal({
+    isPastDate,
+    loggedMealIds: safeMealIds,
+    calories: totals.calories,
+    targetCalories: targets.calories.target
+  });
+  const evaluation = evaluateNutrition(totals, targets, { isFinal });
   const goalInfo = GOAL_PRESETS[profile?.goal] || GOAL_PRESETS.lose;
   const dailyTargetKcal = Number(profile?.targetCalories) || goalInfo.defaultCalories;
 
@@ -287,54 +292,61 @@ export async function generateAdviceWithGemini(
     return `- ${String(d.name).slice(0, 80)}${ratioLabel}（${kcal} kcal）`;
   });
 
-  const loggedLabels = MEAL_SLOTS.filter((s) => loggedMealIds.includes(s.id)).map((s) => s.label);
-  const remainingSlots = MEAL_SLOTS.filter((s) => s.ratio > 0 && !loggedMealIds.includes(s.id)).map(
-    (s) => s.label
-  );
+  const loggedLabels = MEAL_SLOTS.filter((s) => safeMealIds.includes(s.id)).map((s) => s.label);
+  const remainingSlots = MEAL_SLOTS.filter(
+    (s) => s.id !== 'snack' && !safeMealIds.includes(s.id)
+  ).map((s) => s.label);
 
   const deficientLines = evaluation.deficient
     .slice(0, 5)
     .map(
       ({ def, value, band }) =>
-        `- ${def.label}: 現在 ${value}${def.unit}（目安 ${band.min}〜${band.target}${def.unit}）`
+        `- ${def.label}: 現在 ${value}${def.unit}（1日目標 ${band.min}〜${band.target}${def.unit}）`
     );
 
   const excessLines = evaluation.excess
     .slice(0, 4)
     .map(
       ({ def, value, band }) =>
-        `- ${def.label}: 現在 ${value}${def.unit}（上限目安 ${band.max}${def.unit}）`
+        `- ${def.label}: 現在 ${value}${def.unit}（1日上限目安 ${band.max}${def.unit}）`
     );
 
   const nextMealHint =
-    remainingSlots.length > 0 ? `残りの食事（${remainingSlots.join('・')}）` : '明日の食事';
+    !isPastDate && remainingSlots.length > 0
+      ? `残りの食事（${remainingSlots.join('・')}）`
+      : '明日の食事';
+
+  const statusLine = isFinal
+    ? `1日スコア: ${evaluation.score}点（PFC比 P:${evaluation.pfcPercent.p}% / F:${evaluation.pfcPercent.f}% / C:${evaluation.pfcPercent.c}%）`
+    : `記録状況: 途中経過（PFC比 P:${evaluation.pfcPercent.p}% / F:${evaluation.pfcPercent.f}% / C:${evaluation.pfcPercent.c}%）`;
 
   const prompt = `あなたは日本の食事管理アプリの専属管理栄養士「みのり」です。
-ユーザーが記録した食事内容と14種類の栄養バランスをもとに、実用的で簡潔なフィードバックを作成してください。
+ユーザーが記録した食事内容と1日分の目標に対する14栄養素のバランスをもとに、実用的で簡潔なフィードバックを作成してください。
 
 【現在の状況】
-- 評価基準: ${safeScope === 'daily' ? '1日基準（100%）' : `現在までの基準（${loggedLabels.join('・') || '記録分'} / 1日の${Math.round(ratio * 100)}%）`}
+- 記録済みの食事: ${loggedLabels.join('・') || '記録分'}
 - 目標コース: ${goalInfo.label}（${profile?.gender === 'male' ? '男性基準' : '女性基準'}・1日目標 ${dailyTargetKcal} kcal）
-- スコア: ${evaluation.score}点（PFC比 P:${evaluation.pfcPercent.p}% / F:${evaluation.pfcPercent.f}% / C:${evaluation.pfcPercent.c}%）
-- エネルギー: ${totals.calories} kcal（目安 ${targets.calories.target} kcal / 適正範囲 ${targets.calories.min}〜${targets.calories.max} kcal）
+- ${statusLine}
+- エネルギー: ${totals.calories} kcal / 1日目標 ${targets.calories.target} kcal（適正範囲 ${targets.calories.min}〜${targets.calories.max} kcal）
 
 【記録された料理】
 ${dishLines.join('\n')}
 
-【不足している栄養素】
+【1日目標に対してまだ不足している栄養素】
 ${deficientLines.length ? deficientLines.join('\n') : '- 大きな不足なし'}
 
-【過剰になっている栄養素】
+【1日上限を超えている栄養素】
 ${excessLines.length ? excessLines.join('\n') : '- 大きな過剰なし'}
 
 【ルール】
 - すでに食べ終わった記録として扱い、「今から買いに行って足そう」ではなく「${nextMealHint}でどうバランスを整えるか」という視点でアドバイスすること。
+- 記録途中の場合は、まだ食べていない分の不足を責めず、残りの食事で補うとよい栄養素や、すでに多めの栄養素を控える工夫を伝えること。
 - 実際の料理名や栄養素の傾向に触れつつ、温かく簡潔な日本語で書くこと。
 
 必ず以下のJSON形式のみで出力してください:
 {
   "headline": "管理栄養士みのりの一言見出し（25〜38文字）",
-  "goodPoint": "この食事・1日の良い点（60〜110文字）",
+  "goodPoint": "ここまでの食事の良い点（60〜110文字）",
   "improvePoint": "${nextMealHint}で意識すると整いやすい具体的なポイント（70〜130文字）"
 }`;
 

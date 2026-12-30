@@ -112,8 +112,7 @@ function readInitialUrlState() {
   const validMeals = new Set(MEAL_SLOTS.map((s) => s.id));
   return {
     dateKey,
-    activeMealType: validMeals.has(rawMeal) ? rawMeal : 'lunch',
-    activeScope: params.get('scope') === 'daily' ? 'daily' : 'current'
+    activeMealType: validMeals.has(rawMeal) ? rawMeal : 'lunch'
   };
 }
 
@@ -130,7 +129,6 @@ export const state = {
   userBarcodesByCode: {},
   userBarcodesList: [],
   activeMealType: initialUrl.activeMealType,
-  activeScope: initialUrl.activeScope,
   saveState: 'idle',
   currentSession: createEmptySession(),
   adminRequests: [],
@@ -196,12 +194,10 @@ export const els = {
   btnRetrySave: $('btn-retry-save'),
   btnDeleteMeal: $('btn-delete-meal'),
 
-  tabScopeCurrent: $('tab-scope-current'),
-  tabScopeDaily: $('tab-scope-daily'),
-  scopeBasisCaption: $('scope-basis-caption'),
   analysisEmptyState: $('analysis-empty-state'),
   analysisContent: $('analysis-content'),
   healthScoreNum: $('health-score-num'),
+  healthScoreUnit: $('health-score-unit'),
   btnAiAdvice: $('btn-ai-advice'),
   advisorHeadline: $('advisor-headline'),
   adviceGoodText: $('advice-good-text'),
@@ -259,7 +255,6 @@ export function syncUrlState() {
   const params = new URLSearchParams();
   if (state.todayKey !== getTodayKey()) params.set('date', state.todayKey);
   if (state.activeMealType !== 'lunch') params.set('meal', state.activeMealType);
-  if (state.activeScope !== 'current') params.set('scope', state.activeScope);
   const qs = params.toString();
   window.history.replaceState(null, '', qs ? `${window.location.pathname}?${qs}` : window.location.pathname);
 }

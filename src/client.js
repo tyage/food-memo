@@ -207,17 +207,6 @@ function bindEvents() {
     requestAiAdvice(buildAdviceContext(dishes, loggedMealIds), { onUpdate: renderAnalysisAndCharts });
   });
 
-  for (const [btn, scope] of [
-    [els.tabScopeCurrent, 'current'],
-    [els.tabScopeDaily, 'daily']
-  ]) {
-    btn.addEventListener('click', () => {
-      state.activeScope = scope;
-      syncUrlState();
-      renderAnalysisAndCharts();
-    });
-  }
-
   els.btnPrevDay.addEventListener('click', () => shiftViewDate(-1));
   els.btnNextDay.addEventListener('click', () => shiftViewDate(1));
   els.btnBackToday.addEventListener('click', () => changeViewDate(getTodayKey()));

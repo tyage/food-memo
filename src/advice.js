@@ -1,9 +1,9 @@
 import { auth } from './firebase.js';
 import { fetchMealAdviceApi } from './api.js';
 import { showToast } from './dom.js';
-import { state } from './state.js';
+import { state, getTodayKey } from './state.js';
 
-const STORAGE_KEY = 'spoon_ai_advice_v2';
+const STORAGE_KEY = 'spoon_ai_advice_v3';
 const MAX_CACHE_ENTRIES = 25;
 
 const cache = new Map();
@@ -37,7 +37,7 @@ function persistSessionCache() {
 loadSessionCache();
 
 export function buildAdviceContext(targetDishes, loggedMealIds) {
-  const scope = state.activeScope;
+  const isPastDate = state.todayKey < getTodayKey();
   const compactDishes = targetDishes.map((d) => ({
     name: d.name,
     unitLabel: d.unitLabel || '',
@@ -47,7 +47,7 @@ export function buildAdviceContext(targetDishes, loggedMealIds) {
   const sortedMealIds = [...new Set(loggedMealIds)].sort();
 
   const signature = JSON.stringify({
-    scope,
+    isPastDate,
     loggedMealIds: sortedMealIds,
     profile: state.profile,
     dishes: compactDishes.map((d) => [d.name, d.ratio, Math.round(d.baseNutrients.calories || 0)])
@@ -56,7 +56,7 @@ export function buildAdviceContext(targetDishes, loggedMealIds) {
   return {
     signature,
     payload: {
-      scope,
+      isPastDate,
       loggedMealIds: sortedMealIds,
       dishes: compactDishes,
       profile: state.profile

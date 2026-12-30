@@ -1,7 +1,7 @@
 import {
   NUTRIENT_DEFS,
   MEAL_SLOTS,
-  computeLoggedMealRatio,
+  isDailyEvaluationFinal,
   computeTargets,
   sumNutrients,
   evaluateNutrition
@@ -487,44 +487,62 @@ export function renderDishesList() {
   renderRecentDishes();
 }
 
-export function renderAnalysisAndCharts() {
-  const isDaily = state.activeScope === 'daily';
-  els.tabScopeCurrent.classList.toggle('is-active', !isDaily);
-  els.tabScopeDaily.classList.toggle('is-active', isDaily);
+function formatNumber(val, decimals) {
+  if (decimals === 0) return Math.round(val).toLocaleString();
+  return Number(val).toFixed(decimals);
+}
 
+function formatNutrientAmount(def, value, band) {
+  const valDecimals = def.key === 'satFat' ? 1 : def.decimals;
+  const valStr = formatNumber(value, valDecimals);
+  if (!band) return `${valStr} ${def.unit}`;
+  if (def.kind === 'max') {
+    const maxDecimals = def.key === 'satFat' ? 1 : def.decimals;
+    return `${valStr} / ${formatNumber(band.max, maxDecimals)} ${def.unit}以下`;
+  }
+  const targetVal = def.kind === 'min' ? band.min : band.target;
+  const targetStr =
+    Number.isInteger(targetVal) || targetVal >= 20
+      ? Math.round(targetVal).toLocaleString()
+      : formatNumber(targetVal, def.decimals);
+  return `${valStr} / ${targetStr} ${def.unit}`;
+}
+
+export function renderAnalysisAndCharts() {
   const { dishes: targetDishes, loggedMealIds } = getDailyAnalysisSnapshot();
   const hasData = targetDishes.length > 0;
 
   els.analysisEmptyState.hidden = hasData;
   els.analysisContent.hidden = !hasData;
-  if (!hasData) {
-    els.scopeBasisCaption.textContent = '';
-    return;
-  }
-
-  const ratio = isDaily ? 1.0 : computeLoggedMealRatio(loggedMealIds);
-  const pct = Math.round(ratio * 100);
-  if (isDaily) {
-    els.scopeBasisCaption.textContent = '1日目標 100%';
-  } else {
-    const mainLabels = MEAL_SLOTS.filter((s) => s.ratio > 0 && loggedMealIds.includes(s.id)).map(
-      (s) => s.label
-    );
-    els.scopeBasisCaption.textContent =
-      mainLabels.length > 0 ? `${mainLabels.join('・')} (${pct}%)` : `間食 (${pct}%)`;
-  }
+  if (!hasData) return;
 
   const ctx = buildAdviceContext(targetDishes, loggedMealIds);
   const adviceState = getAdviceState(ctx.signature);
 
   const totals = sumNutrients(targetDishes);
-  const targets = computeTargets(state.profile, state.activeScope, ratio);
+  const targets = computeTargets(state.profile);
+  const isPastDate = state.todayKey < getTodayKey();
+  const isFinal = isDailyEvaluationFinal({
+    isPastDate,
+    loggedMealIds,
+    calories: totals.calories,
+    targetCalories: targets.calories.target
+  });
   const evaluation = evaluateNutrition(totals, targets, {
-    scope: state.activeScope,
+    isFinal,
     customAiAdvice: adviceState.advice
   });
 
-  els.healthScoreNum.textContent = evaluation.score;
+  if (isFinal) {
+    els.healthScoreNum.textContent = evaluation.score;
+    els.healthScoreNum.classList.remove('is-pending');
+    els.healthScoreUnit.hidden = false;
+  } else {
+    els.healthScoreNum.textContent = '記録中';
+    els.healthScoreNum.classList.add('is-pending');
+    els.healthScoreUnit.hidden = true;
+  }
+
   els.btnAiAdvice.hidden = Boolean(adviceState.advice);
   els.btnAiAdvice.disabled = adviceState.loading;
   els.btnAiAdvice.textContent = adviceState.loading ? '考え中…' : 'みのりに詳しく聞く';
@@ -534,11 +552,11 @@ export function renderAnalysisAndCharts() {
   els.adviceImproveText.textContent = evaluation.advice.improvePoint;
 
   els.kpiProtein.textContent = `${totals.protein.toFixed(1)} g`;
-  els.kpiProteinSub.textContent = `目安 ${targets.protein.target} g`;
+  els.kpiProteinSub.textContent = `目標 ${Math.round(targets.protein.target)} g`;
   els.kpiFat.textContent = `${totals.fat.toFixed(1)} g`;
-  els.kpiFatSub.textContent = `目安 ${targets.fat.target} g`;
+  els.kpiFatSub.textContent = `目標 ${Math.round(targets.fat.target)} g`;
   els.kpiCarbs.textContent = `${totals.carbs.toFixed(1)} g`;
-  els.kpiCarbsSub.textContent = `目安 ${targets.carbs.target} g`;
+  els.kpiCarbsSub.textContent = `目標 ${Math.round(targets.carbs.target)} g`;
 
   const pfc = evaluation.pfcPercent || { p: 0, f: 0, c: 0 };
   els.pfcRatioReadout.textContent = `P ${pfc.p}%  F ${pfc.f}%  C ${pfc.c}%`;
@@ -554,11 +572,27 @@ export function renderAnalysisAndCharts() {
         band: targets[def.key]
       };
       const geom = computeZoneGeometry(def, st.value, st.band);
-      const valStr = def.decimals === 0 ? Math.round(st.value) : st.value.toFixed(def.decimals);
-      const statusClass =
-        st.status === 'low' ? 'is-low' : st.status === 'excess' ? 'is-excess' : '';
-      const statusText =
-        st.status === 'low' ? '不足' : st.status === 'excess' ? '過剰' : '適正';
+
+      let barClass = '';
+      let statusClass = '';
+      let statusText = '';
+      if (isFinal) {
+        barClass = st.status === 'low' ? 'is-low' : st.status === 'excess' ? 'is-excess' : '';
+        statusClass = barClass;
+        statusText = st.status === 'low' ? '不足' : st.status === 'excess' ? '過剰' : '適正';
+      } else if (st.status === 'excess') {
+        barClass = 'is-excess';
+        statusClass = 'is-excess';
+        statusText = '過剰';
+      } else if (st.status === 'optimal' && def.kind !== 'max') {
+        barClass = '';
+        statusClass = '';
+        statusText = '適正';
+      } else {
+        barClass = 'is-progress';
+        statusClass = '';
+        statusText = '';
+      }
 
       return el(
         'div',
@@ -567,7 +601,7 @@ export function renderAnalysisAndCharts() {
           'div',
           { className: 'nutrient-name-col' },
           el('span', { className: 'nutrient-name' }, def.label),
-          el('span', { className: 'nutrient-amount' }, `${valStr} ${def.unit}`)
+          el('span', { className: 'nutrient-amount' }, formatNutrientAmount(def, st.value, st.band))
         ),
         el(
           'div',
@@ -577,7 +611,7 @@ export function renderAnalysisAndCharts() {
             style: { left: `${geom.optLeft}%`, width: `${geom.optWidth}%` }
           }),
           el('div', {
-            className: statusClass ? `nutrient-bar-fill ${statusClass}` : 'nutrient-bar-fill',
+            className: barClass ? `nutrient-bar-fill ${barClass}` : 'nutrient-bar-fill',
             style: { width: `${geom.fillPct}%` }
           })
         ),

@@ -180,23 +180,11 @@
           </div>
         </section>
 
-        <!-- Right Column: Advice & Nutrition Breakdown -->
-        <section class="workspace-surface" aria-label="栄養分析とアドバイス">
-          <div class="scope-bar">
-            <div class="segmented-tabs" role="tablist" aria-label="評価基準">
-              <button id="tab-scope-current" type="button" class="seg-tab is-active" data-scope="current">
-                現在まで
-              </button>
-              <button id="tab-scope-daily" type="button" class="seg-tab" data-scope="daily">
-                1日基準
-              </button>
-            </div>
-            <span id="scope-basis-caption" class="scope-basis-caption tabular"></span>
-          </div>
-
+        <!-- Analysis & Advice -->
+        <section class="workspace-surface" aria-label="1日の栄養バランスとアドバイス">
           <!-- Shown when there are no dishes to analyze -->
           <div id="analysis-empty-state" class="empty-analysis">
-            <p class="empty-analysis-text">食事の写真を撮るか料理を追加すると、栄養バランスと管理栄養士みのりのアドバイスが表示されます。</p>
+            <p class="empty-analysis-text">食事の写真を撮るか料理を追加すると、1日分の栄養バランスと管理栄養士みのりのアドバイスが表示されます。</p>
           </div>
 
           <!-- Shown only when there are dishes to analyze -->
@@ -208,7 +196,7 @@
                   <div class="score-line-row">
                     <div class="score-line tabular">
                       <span id="health-score-num" class="score-value">0</span>
-                      <span class="score-unit">点</span>
+                      <span id="health-score-unit" class="score-unit">点</span>
                     </div>
                     <button id="btn-ai-advice" type="button" class="btn-text">みのりに詳しく聞く</button>
                   </div>
@@ -261,7 +249,7 @@
 
             <div class="surface-block">
               <div class="block-header">
-                <h2 class="block-title">栄養素の過不足</h2>
+                <h2 class="block-title">1日の栄養素</h2>
               </div>
 
               <div id="nutrient-rows" class="nutrient-rows tabular"></div>

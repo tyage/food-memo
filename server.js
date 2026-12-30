@@ -60,10 +60,10 @@ async function handleParseMeal(req, res) {
 
 async function handleAdvice(req, res) {
   await requireApprovedUser(req);
-  const { scope, loggedMealIds, dishes, profile } = await readJsonBody(req, 256 * 1024);
+  const { loggedMealIds, isPastDate, dishes, profile } = await readJsonBody(req, 256 * 1024);
   const result = await generateAdviceWithGemini({
-    scope,
     loggedMealIds,
+    isPastDate: Boolean(isPastDate),
     dishes,
     profile
   });

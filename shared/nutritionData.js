@@ -42,30 +42,26 @@ export const GOAL_PRESETS = {
   }
 };
 
-// Asuken-standard meal share across the 3 main meals (25% + 40% + 35% = 100%)
 export const MEAL_SLOTS = [
-  { id: 'breakfast', label: '朝食', ratio: 0.25 },
-  { id: 'lunch', label: '昼食', ratio: 0.40 },
-  { id: 'dinner', label: '夕食', ratio: 0.35 },
-  { id: 'snack', label: '間食', ratio: 0 }
+  { id: 'breakfast', label: '朝食' },
+  { id: 'lunch', label: '昼食' },
+  { id: 'dinner', label: '夕食' },
+  { id: 'snack', label: '間食' }
 ];
 
-export const SNACK_ONLY_RATIO = 0.15;
-
-export function computeLoggedMealRatio(slotIdsWithDishes = []) {
-  const present = new Set(slotIdsWithDishes);
-  let ratio = 0;
-  for (const slot of MEAL_SLOTS) {
-    if (slot.ratio > 0 && present.has(slot.id)) {
-      ratio += slot.ratio;
-    }
-  }
-  if (ratio > 0) return Number(Math.min(1, ratio).toFixed(2));
-  if (present.has('snack')) return SNACK_ONLY_RATIO;
-  return 1.0;
+export function isDailyEvaluationFinal({
+  isPastDate = false,
+  loggedMealIds = [],
+  calories = 0,
+  targetCalories = 0
+} = {}) {
+  if (isPastDate) return true;
+  if (Array.isArray(loggedMealIds) && loggedMealIds.includes('dinner')) return true;
+  if (targetCalories > 0 && calories >= targetCalories * 0.75) return true;
+  return false;
 }
 
-export function computeTargets(profile = {}, scope = 'daily', ratioOrMealType = 1.0) {
+export function computeTargets(profile = {}) {
   const goalKey = GOAL_PRESETS[profile.goal] ? profile.goal : 'lose';
   const preset = GOAL_PRESETS[goalKey];
   const dailyKcal = Number(profile.targetCalories) || preset.defaultCalories;
@@ -86,7 +82,7 @@ export function computeTargets(profile = {}, scope = 'daily', ratioOrMealType = 
   const vitB1Min = isMale ? 1.2 : 0.9;
   const vitB2Min = isMale ? 1.7 : 1.2;
 
-  const daily = {
+  return {
     calories: {
       min: Math.max(900, dailyKcal - 200),
       target: dailyKcal,
@@ -106,30 +102,6 @@ export function computeTargets(profile = {}, scope = 'daily', ratioOrMealType = 
     vitB2: { min: vitB2Min, target: vitB2Min, max: 10 },
     vitC: { min: 100, target: 100, max: 1000 }
   };
-
-  if (scope === 'daily') return daily;
-
-  let r = 1.0;
-  if (typeof ratioOrMealType === 'number' && Number.isFinite(ratioOrMealType) && ratioOrMealType > 0) {
-    r = Math.min(1, ratioOrMealType);
-  } else if (typeof ratioOrMealType === 'string') {
-    const slot = MEAL_SLOTS.find((s) => s.id === ratioOrMealType);
-    r = slot && slot.ratio > 0 ? slot.ratio : SNACK_ONLY_RATIO;
-  }
-
-  if (r >= 0.999) return daily;
-
-  const scaled = {};
-  for (const def of NUTRIENT_DEFS) {
-    const d = daily[def.key];
-    const factor = (v) => Number((v * r).toFixed(def.decimals));
-    scaled[def.key] = {
-      min: factor(d.min),
-      target: factor(d.target),
-      max: factor(d.max)
-    };
-  }
-  return scaled;
 }
 
 export function sumNutrients(dishes = []) {
@@ -166,7 +138,7 @@ export function classifyNutrient(key, value, targetBand) {
 }
 
 export function evaluateNutrition(totals, targets, options = {}) {
-  const { scope = 'current', customAiAdvice = null } = options;
+  const { isFinal = true, customAiAdvice = null } = options;
   const statuses = {};
   const deficient = [];
   const excess = [];
@@ -242,42 +214,71 @@ export function evaluateNutrition(totals, targets, options = {}) {
   };
   pfcPercent.c = Math.max(0, 100 - pfcPercent.p - pfcPercent.f);
 
-  const scopeWord = scope === 'daily' ? '1日基準' : 'ここまでの食事';
   let goodPoint = '';
   let improvePoint = '';
   let headline = '';
 
   if (customAiAdvice && customAiAdvice.goodPoint && customAiAdvice.improvePoint) {
-    headline = customAiAdvice.headline || `${scopeWord}のバランス`;
+    headline = customAiAdvice.headline || '1日の栄養バランス';
     goodPoint = customAiAdvice.goodPoint;
     improvePoint = customAiAdvice.improvePoint;
   } else if (totals.calories === 0) {
     headline = '食事を記録すると14種類の栄養バランスを確認できます';
     goodPoint = '写真・バーコード・自由入力のいずれかから記録できます。';
     improvePoint = '1日や数日単位でゆるやかにバランスを整えていきましょう。';
+  } else if (!isFinal) {
+    const reachedTargets = NUTRIENT_DEFS.filter(
+      (d) => d.kind !== 'max' && statuses[d.key].status === 'optimal'
+    );
+    if (excess.length > 0) {
+      const exNames = excess.slice(0, 2).map((x) => x.def.label).join('・');
+      headline = `${exNames}がすでに1日の上限を超えています`;
+    } else {
+      headline = '夕食まで記録すると1日の点数が表示されます';
+    }
+
+    goodPoint =
+      reachedTargets.length > 0
+        ? `${reachedTargets.slice(0, 3).map((d) => d.label).join('・')}はすでに1日の適正ラインに達しています。`
+        : `ここまでのPFC比は P:${pfcPercent.p}% / F:${pfcPercent.f}% / C:${pfcPercent.c}% です。`;
+
+    const parts = [];
+    if (excess.length > 0) {
+      const exNames = excess.slice(0, 3).map((x) => x.def.label).join('・');
+      parts.push(`${exNames}は残りの食事で控えめにすると安心です。`);
+    }
+    const remainingKeys = deficient.filter((d) => d.def.key !== 'calories');
+    if (remainingKeys.length > 0) {
+      const defNames = remainingKeys.slice(0, 3).map((x) => x.def.label).join('・');
+      parts.push(`残りの食事では${defNames}を意識すると1日のバランスが整いやすくなります。`);
+    }
+    if (parts.length === 0) {
+      parts.push('この調子で残りの食事も整えていきましょう。');
+    }
+    improvePoint = parts.join(' ');
   } else {
     const goodMacros = ['protein', 'calories', 'fiber']
       .filter((k) => statuses[k].status === 'optimal')
       .map((k) => NUTRIENT_DEFS.find((d) => d.key === k).label);
 
     if (score >= 80) {
-      headline = `${scopeWord}のバランスがよく整っています`;
+      headline = '1日のバランスがよく整っています';
       goodPoint = `${goodMacros.length ? goodMacros.join('・') : '主要栄養素'}が適正範囲に収まっており、PFCバランス（P:${pfcPercent.p}% / F:${pfcPercent.f}% / C:${pfcPercent.c}%）も良好です。`;
     } else if (statuses.protein.status === 'optimal' || totals.protein >= targets.protein.min) {
       headline = 'たんぱく質はしっかり確保できています';
-      goodPoint = `たんぱく質（${totals.protein}g）が目安を満たしています。`;
+      goodPoint = `たんぱく質（${totals.protein}g）が1日の目安を満たしています。`;
     } else {
-      headline = `${scopeWord}の過不足を次の食事で整えましょう`;
+      headline = '1日の過不足を次の食事で整えましょう';
       goodPoint =
         optimal.length > 0
           ? `${optimal.slice(0, 3).map((d) => d.label).join('・')}は適正ラインに入っています。`
-          : 'まずは記録を残せています。1日〜数日単位でゆるやかに調整すれば大丈夫です。';
+          : 'まずは記録を残せています。数日単位でゆるやかに調整すれば大丈夫です。';
     }
 
     const parts = [];
     if (excess.length > 0) {
       const exNames = excess.slice(0, 3).map((x) => x.def.label).join('・');
-      parts.push(`${exNames}が目安を超えています。`);
+      parts.push(`${exNames}が1日の目安を超えています。`);
     }
     if (deficient.length > 0) {
       const defNames = deficient.slice(0, 3).map((x) => x.def.label).join('・');
@@ -291,6 +292,7 @@ export function evaluateNutrition(totals, targets, options = {}) {
 
   return {
     score,
+    isFinal,
     pfcPercent,
     statuses,
     deficient,

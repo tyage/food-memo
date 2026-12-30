@@ -113,7 +113,7 @@ function readInitialUrlState() {
   return {
     dateKey,
     activeMealType: validMeals.has(rawMeal) ? rawMeal : 'lunch',
-    activeScope: params.get('scope') === 'daily' ? 'daily' : 'meal'
+    activeScope: params.get('scope') === 'daily' ? 'daily' : 'current'
   };
 }
 
@@ -189,17 +189,20 @@ export const els = {
   dishInputForm: $('dish-input-form'),
   dishFreeInput: $('dish-free-input'),
   btnAddDishAi: $('btn-add-dish-ai'),
+  recentDishesSection: $('recent-dishes-section'),
+  recentDishesList: $('recent-dishes-list'),
   saveFooterRow: $('save-footer-row'),
   saveStatusText: $('save-status-text'),
   btnRetrySave: $('btn-retry-save'),
   btnDeleteMeal: $('btn-delete-meal'),
 
-  tabScopeMeal: $('tab-scope-meal'),
+  tabScopeCurrent: $('tab-scope-current'),
   tabScopeDaily: $('tab-scope-daily'),
+  scopeBasisCaption: $('scope-basis-caption'),
   analysisEmptyState: $('analysis-empty-state'),
   analysisContent: $('analysis-content'),
   healthScoreNum: $('health-score-num'),
-  adviceRankLabel: $('advice-rank-label'),
+  btnAiAdvice: $('btn-ai-advice'),
   advisorHeadline: $('advisor-headline'),
   adviceGoodText: $('advice-good-text'),
   adviceImproveText: $('advice-improve-text'),
@@ -256,7 +259,7 @@ export function syncUrlState() {
   const params = new URLSearchParams();
   if (state.todayKey !== getTodayKey()) params.set('date', state.todayKey);
   if (state.activeMealType !== 'lunch') params.set('meal', state.activeMealType);
-  if (state.activeScope !== 'meal') params.set('scope', state.activeScope);
+  if (state.activeScope !== 'current') params.set('scope', state.activeScope);
   const qs = params.toString();
   window.history.replaceState(null, '', qs ? `${window.location.pathname}?${qs}` : window.location.pathname);
 }

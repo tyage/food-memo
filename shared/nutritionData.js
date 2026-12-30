@@ -1,5 +1,5 @@
-// Shared Nutrition Definitions, Goal Target Calculation & Asuken-style Evaluation Engine
-// Nutrient targets are based on Japanese Dietary Reference Intakes (日本人の食事摂取基準).
+// Shared Nutrition Definitions, 2025 Japanese DRI Target Calculation & Evaluation Engine
+// Targets follow Ministry of Health, Labour and Welfare "Dietary Reference Intakes for Japanese (2025)".
 
 export const NUTRIENT_DEFS = [
   { key: 'calories', label: 'エネルギー', unit: 'kcal', decimals: 0, kind: 'range', group: 'macro' },
@@ -42,49 +42,83 @@ export const GOAL_PRESETS = {
   }
 };
 
+// Asuken-standard meal share across the 3 main meals (25% + 40% + 35% = 100%)
 export const MEAL_SLOTS = [
-  { id: 'breakfast', label: '朝食', ratio: 0.28 },
-  { id: 'lunch', label: '昼食', ratio: 0.36 },
-  { id: 'dinner', label: '夕食', ratio: 0.36 },
-  { id: 'snack', label: '間食', ratio: 0.12 }
+  { id: 'breakfast', label: '朝食', ratio: 0.25 },
+  { id: 'lunch', label: '昼食', ratio: 0.40 },
+  { id: 'dinner', label: '夕食', ratio: 0.35 },
+  { id: 'snack', label: '間食', ratio: 0 }
 ];
 
-export function computeTargets(profile = {}, scope = 'meal', mealType = 'lunch') {
+export const SNACK_ONLY_RATIO = 0.15;
+
+export function computeLoggedMealRatio(slotIdsWithDishes = []) {
+  const present = new Set(slotIdsWithDishes);
+  let ratio = 0;
+  for (const slot of MEAL_SLOTS) {
+    if (slot.ratio > 0 && present.has(slot.id)) {
+      ratio += slot.ratio;
+    }
+  }
+  if (ratio > 0) return Number(Math.min(1, ratio).toFixed(2));
+  if (present.has('snack')) return SNACK_ONLY_RATIO;
+  return 1.0;
+}
+
+export function computeTargets(profile = {}, scope = 'daily', ratioOrMealType = 1.0) {
   const goalKey = GOAL_PRESETS[profile.goal] ? profile.goal : 'lose';
   const preset = GOAL_PRESETS[goalKey];
   const dailyKcal = Number(profile.targetCalories) || preset.defaultCalories;
-  const gender = profile.gender || 'female';
+  const isMale = profile.gender === 'male';
 
   const pGrams = (dailyKcal * preset.pfcRatio.p) / 4;
   const fGrams = (dailyKcal * preset.pfcRatio.f) / 9;
   const cGrams = (dailyKcal * preset.pfcRatio.c) / 4;
-  const fiberTarget = gender === 'male' ? 21 : 18;
-  const sugarTarget = Math.max(90, cGrams - fiberTarget);
-  const saltMax = gender === 'male' ? 7.5 : 6.5;
+
+  // Dietary Reference Intakes for Japanese (2025), adults (30-49y reference)
+  const fiberMin = isMale ? 22 : 18;
+  const sugarTarget = Math.max(90, cGrams - fiberMin);
+  const saltMax = isMale ? 7.5 : 6.5;
   const satFatMax = (dailyKcal * 0.07) / 9;
-  const ironMin = gender === 'female' ? 10.5 : 7.5;
+  const calciumMin = isMale ? 750 : 650;
+  const ironMin = isMale ? 7.5 : 10.5;
+  const vitAMin = isMale ? 900 : 700;
+  const vitB1Min = isMale ? 1.2 : 0.9;
+  const vitB2Min = isMale ? 1.7 : 1.2;
 
   const daily = {
-    calories: { min: Math.round(dailyKcal * 0.8), target: dailyKcal, max: Math.round(dailyKcal * 1.08) },
+    calories: {
+      min: Math.max(900, dailyKcal - 200),
+      target: dailyKcal,
+      max: dailyKcal + 200
+    },
     protein: { min: +(pGrams * 0.85).toFixed(1), target: +pGrams.toFixed(1), max: +(pGrams * 1.3).toFixed(1) },
-    fat: { min: +(fGrams * 0.75).toFixed(1), target: +fGrams.toFixed(1), max: +(fGrams * 1.12).toFixed(1) },
+    fat: { min: +(fGrams * 0.75).toFixed(1), target: +fGrams.toFixed(1), max: +(fGrams * 1.15).toFixed(1) },
     carbs: { min: +(cGrams * 0.82).toFixed(1), target: +cGrams.toFixed(1), max: +(cGrams * 1.12).toFixed(1) },
     sugar: { min: +(sugarTarget * 0.75).toFixed(1), target: +sugarTarget.toFixed(1), max: +(sugarTarget * 1.1).toFixed(1) },
-    fiber: { min: fiberTarget, target: fiberTarget + 3, max: fiberTarget * 2.2 },
-    salt: { min: 1.5, target: +(saltMax * 0.85).toFixed(1), max: saltMax },
-    satFat: { min: 3, target: +(satFatMax * 0.85).toFixed(2), max: +satFatMax.toFixed(2) },
-    calcium: { min: 650, target: 750, max: 2000 },
-    iron: { min: ironMin, target: +(ironMin * 1.15).toFixed(1), max: 40 },
-    vitA: { min: gender === 'male' ? 850 : 700, target: gender === 'male' ? 900 : 750, max: 2400 },
-    vitB1: { min: gender === 'male' ? 1.3 : 1.1, target: 1.4, max: 10 },
-    vitB2: { min: gender === 'male' ? 1.5 : 1.2, target: 1.5, max: 10 },
-    vitC: { min: 100, target: 120, max: 1000 }
+    fiber: { min: fiberMin, target: fiberMin, max: fiberMin * 2.2 },
+    salt: { min: 0, target: saltMax, max: saltMax },
+    satFat: { min: 0, target: +satFatMax.toFixed(2), max: +satFatMax.toFixed(2) },
+    calcium: { min: calciumMin, target: calciumMin, max: 2500 },
+    iron: { min: ironMin, target: ironMin, max: 40 },
+    vitA: { min: vitAMin, target: vitAMin, max: 2700 },
+    vitB1: { min: vitB1Min, target: vitB1Min, max: 10 },
+    vitB2: { min: vitB2Min, target: vitB2Min, max: 10 },
+    vitC: { min: 100, target: 100, max: 1000 }
   };
 
   if (scope === 'daily') return daily;
 
-  const slot = MEAL_SLOTS.find((s) => s.id === mealType) || MEAL_SLOTS[1];
-  const r = slot.ratio;
+  let r = 1.0;
+  if (typeof ratioOrMealType === 'number' && Number.isFinite(ratioOrMealType) && ratioOrMealType > 0) {
+    r = Math.min(1, ratioOrMealType);
+  } else if (typeof ratioOrMealType === 'string') {
+    const slot = MEAL_SLOTS.find((s) => s.id === ratioOrMealType);
+    r = slot && slot.ratio > 0 ? slot.ratio : SNACK_ONLY_RATIO;
+  }
+
+  if (r >= 0.999) return daily;
+
   const scaled = {};
   for (const def of NUTRIENT_DEFS) {
     const d = daily[def.key];
@@ -132,7 +166,7 @@ export function classifyNutrient(key, value, targetBand) {
 }
 
 export function evaluateNutrition(totals, targets, options = {}) {
-  const { scope = 'meal', customAiAdvice = null } = options;
+  const { scope = 'current', customAiAdvice = null } = options;
   const statuses = {};
   const deficient = [];
   const excess = [];
@@ -182,11 +216,11 @@ export function evaluateNutrition(totals, targets, options = {}) {
 
   if (statuses.salt.status === 'excess') {
     const r = (totals.salt - targets.salt.max) / Math.max(0.5, targets.salt.max);
-    score -= Math.min(11, Math.max(4, Math.round(r * 12)));
+    score -= Math.min(10, Math.max(3, Math.round(r * 10)));
   }
   if (statuses.satFat.status === 'excess') {
     const r = (totals.satFat - targets.satFat.max) / Math.max(0.5, targets.satFat.max);
-    score -= Math.min(8, Math.max(3, Math.round(r * 9)));
+    score -= Math.min(7, Math.max(2, Math.round(r * 8)));
   }
   if (statuses.fiber.status === 'low') {
     score -= 6;
@@ -196,7 +230,7 @@ export function evaluateNutrition(totals, targets, options = {}) {
     if (statuses[microKey].status === 'low') score -= 3.5;
   }
 
-  score = totals.calories === 0 ? 0 : Math.max(18, Math.min(100, Math.round(score)));
+  score = totals.calories === 0 ? 0 : Math.max(20, Math.min(100, Math.round(score)));
 
   const pKcal = totals.protein * 4;
   const fKcal = totals.fat * 9;
@@ -208,49 +242,36 @@ export function evaluateNutrition(totals, targets, options = {}) {
   };
   pfcPercent.c = Math.max(0, 100 - pfcPercent.p - pfcPercent.f);
 
-  let rank = { grade: 'A', badgeText: '素晴らしい栄養バランス！', tone: 'excellent' };
-  if (score === 0) {
-    rank = { grade: '-', badgeText: '写真を撮影または入力してください', tone: 'neutral' };
-  } else if (score >= 82) {
-    rank = { grade: 'S', badgeText: '理想的な栄養バランスです！', tone: 'excellent' };
-  } else if (score >= 68) {
-    rank = { grade: 'A', badgeText: 'あと一歩で満点バランス！', tone: 'good' };
-  } else if (score >= 52) {
-    rank = { grade: 'B', badgeText: '次の食事で整えれば大丈夫！', tone: 'caution' };
-  } else {
-    rank = { grade: 'C', badgeText: '次の食事でリセットしましょう！', tone: 'recover' };
-  }
-
-  const scopeWord = scope === 'daily' ? '今日のトータル' : 'このお食事';
+  const scopeWord = scope === 'daily' ? '1日基準' : 'ここまでの食事';
   let goodPoint = '';
   let improvePoint = '';
   let headline = '';
 
   if (customAiAdvice && customAiAdvice.goodPoint && customAiAdvice.improvePoint) {
-    headline = customAiAdvice.headline || rank.badgeText;
+    headline = customAiAdvice.headline || `${scopeWord}のバランス`;
     goodPoint = customAiAdvice.goodPoint;
     improvePoint = customAiAdvice.improvePoint;
   } else if (totals.calories === 0) {
-    headline = '写真・バーコード・自由入力で14種類の栄養素をチェックできます';
-    goodPoint = '食事の写真を撮るか、バーコードや自由入力から追加してみてくださいね。';
-    improvePoint = '追加した料理の分量（0.5〜1.5人前）もワンタップで微調整できます。';
+    headline = '食事を記録すると14種類の栄養バランスを確認できます';
+    goodPoint = '写真・バーコード・自由入力のいずれかから記録できます。';
+    improvePoint = '1日や数日単位でゆるやかにバランスを整えていきましょう。';
   } else {
     const goodMacros = ['protein', 'calories', 'fiber']
       .filter((k) => statuses[k].status === 'optimal')
       .map((k) => NUTRIENT_DEFS.find((d) => d.key === k).label);
 
     if (score >= 80) {
-      headline = `${scopeWord}は主食・主菜・副菜のバランスがとても整っています！`;
-      goodPoint = `${goodMacros.length ? goodMacros.join('・') : '主要栄養素'}が適正範囲に収まっており、PFCバランス（P:${pfcPercent.p}% / F:${pfcPercent.f}% / C:${pfcPercent.c}%）も優秀です。`;
+      headline = `${scopeWord}のバランスがよく整っています`;
+      goodPoint = `${goodMacros.length ? goodMacros.join('・') : '主要栄養素'}が適正範囲に収まっており、PFCバランス（P:${pfcPercent.p}% / F:${pfcPercent.f}% / C:${pfcPercent.c}%）も良好です。`;
     } else if (statuses.protein.status === 'optimal' || totals.protein >= targets.protein.min) {
-      headline = 'たんぱく質はしっかり確保！少しの工夫でさらに整います';
-      goodPoint = `たんぱく質（${totals.protein}g）がしっかり摂れているのが強みです。`;
+      headline = 'たんぱく質はしっかり確保できています';
+      goodPoint = `たんぱく質（${totals.protein}g）が目安を満たしています。`;
     } else {
-      headline = `${scopeWord}の不足・過剰ポイントを次の食事で整えましょう`;
+      headline = `${scopeWord}の過不足を次の食事で整えましょう`;
       goodPoint =
         optimal.length > 0
           ? `${optimal.slice(0, 3).map((d) => d.label).join('・')}は適正ラインに入っています。`
-          : 'まずは食事を記録できたことが第一歩です。数値を見ながら1〜2日単位で整えていきましょう。';
+          : 'まずは記録を残せています。1日〜数日単位でゆるやかに調整すれば大丈夫です。';
     }
 
     const parts = [];
@@ -259,18 +280,17 @@ export function evaluateNutrition(totals, targets, options = {}) {
       parts.push(`${exNames}が目安を超えています。`);
     }
     if (deficient.length > 0) {
-      const defNames = deficient.slice(0, 4).map((x) => x.def.label).join('・');
-      parts.push(`${defNames}が不足気味です。`);
+      const defNames = deficient.slice(0, 3).map((x) => x.def.label).join('・');
+      parts.push(`次の食事では${defNames}を意識すると整いやすくなります。`);
     }
     if (parts.length === 0) {
-      parts.push('大きな過不足は見当たりません。この調子でバランスを保ちましょう。');
+      parts.push('大きな過不足はありません。この調子で続けましょう。');
     }
     improvePoint = parts.join(' ');
   }
 
   return {
     score,
-    rank,
     pfcPercent,
     statuses,
     deficient,

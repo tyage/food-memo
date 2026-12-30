@@ -2,6 +2,7 @@ import {
   NUTRIENT_DEFS,
   GOAL_PRESETS,
   MEAL_SLOTS,
+  computeLoggedMealRatio,
   computeTargets,
   sumNutrients,
   evaluateNutrition
@@ -263,18 +264,18 @@ ${existingList.length ? `すでにこの食事に入っている料理（参考�
 }
 
 export async function generateAdviceWithGemini(
-  { scope = 'meal', mealType = 'lunch', dishes = [], otherMealsToday = [], profile = {} },
+  { scope = 'current', loggedMealIds = [], dishes = [], profile = {} },
   { fetchImpl = fetch } = {}
 ) {
-  const safeScope = scope === 'daily' ? 'daily' : 'meal';
-  const slotObj = MEAL_SLOTS.find((s) => s.id === mealType) || MEAL_SLOTS[1];
+  const safeScope = scope === 'daily' ? 'daily' : 'current';
   const validDishes = (Array.isArray(dishes) ? dishes : []).filter((d) => d && d.name).slice(0, 40);
   if (validDishes.length === 0) {
     throw new HttpError(400, '分析対象の料理がありません。');
   }
 
+  const ratio = safeScope === 'daily' ? 1.0 : computeLoggedMealRatio(loggedMealIds);
   const totals = sumNutrients(validDishes);
-  const targets = computeTargets(profile, safeScope, slotObj.id);
+  const targets = computeTargets(profile, safeScope, ratio);
   const evaluation = evaluateNutrition(totals, targets, { scope: safeScope });
   const goalInfo = GOAL_PRESETS[profile?.goal] || GOAL_PRESETS.lose;
   const dailyTargetKcal = Number(profile?.targetCalories) || goalInfo.defaultCalories;
@@ -286,13 +287,10 @@ export async function generateAdviceWithGemini(
     return `- ${String(d.name).slice(0, 80)}${ratioLabel}（${kcal} kcal）`;
   });
 
-  const otherMealLines = (Array.isArray(otherMealsToday) ? otherMealsToday : [])
-    .filter((m) => m && Array.isArray(m.dishes) && m.dishes.length > 0)
-    .map((m) => {
-      const slot = MEAL_SLOTS.find((s) => s.id === m.mealType);
-      const names = m.dishes.map((n) => String(n).trim()).filter(Boolean).slice(0, 8).join('・');
-      return `- ${slot ? slot.label : m.mealType}: ${names}`;
-    });
+  const loggedLabels = MEAL_SLOTS.filter((s) => loggedMealIds.includes(s.id)).map((s) => s.label);
+  const remainingSlots = MEAL_SLOTS.filter((s) => s.ratio > 0 && !loggedMealIds.includes(s.id)).map(
+    (s) => s.label
+  );
 
   const deficientLines = evaluation.deficient
     .slice(0, 5)
@@ -309,25 +307,20 @@ export async function generateAdviceWithGemini(
     );
 
   const nextMealHint =
-    safeScope === 'daily' || slotObj.id === 'dinner'
-      ? '明日の食事'
-      : slotObj.id === 'breakfast'
-        ? '昼食や夕食'
-        : '次の食事（夕食など）';
+    remainingSlots.length > 0 ? `残りの食事（${remainingSlots.join('・')}）` : '明日の食事';
 
   const prompt = `あなたは日本の食事管理アプリの専属管理栄養士「みのり」です。
 ユーザーが記録した食事内容と14種類の栄養バランスをもとに、実用的で簡潔なフィードバックを作成してください。
 
 【現在の状況】
-- 評価対象: ${safeScope === 'daily' ? '今日の1日合計' : `この1食（${slotObj.label}）`}
+- 評価基準: ${safeScope === 'daily' ? '1日基準（100%）' : `現在までの基準（${loggedLabels.join('・') || '記録分'} / 1日の${Math.round(ratio * 100)}%）`}
 - 目標コース: ${goalInfo.label}（${profile?.gender === 'male' ? '男性基準' : '女性基準'}・1日目標 ${dailyTargetKcal} kcal）
 - スコア: ${evaluation.score}点（PFC比 P:${evaluation.pfcPercent.p}% / F:${evaluation.pfcPercent.f}% / C:${evaluation.pfcPercent.c}%）
-- エネルギー: ${totals.calories} kcal（目安 ${targets.calories.target} kcal / 上限 ${targets.calories.max} kcal）
+- エネルギー: ${totals.calories} kcal（目安 ${targets.calories.target} kcal / 適正範囲 ${targets.calories.min}〜${targets.calories.max} kcal）
 
 【記録された料理】
 ${dishLines.join('\n')}
 
-${otherMealLines.length ? `【同じ日の他の食事】\n${otherMealLines.join('\n')}\n` : ''}
 【不足している栄養素】
 ${deficientLines.length ? deficientLines.join('\n') : '- 大きな不足なし'}
 

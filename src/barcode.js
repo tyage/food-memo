@@ -3,7 +3,7 @@ import { BarcodeFormat, DecodeHintType } from '@zxing/library';
 import { auth } from './firebase.js';
 import { lookupBarcodeApi } from './api.js';
 import { el, showToast } from './dom.js';
-import { state, els, syncUrlState, appendMealTitle } from './state.js';
+import { state, els, appendMealTitle } from './state.js';
 import {
   scheduleAutoSave,
   instantiateDishFromSavedBarcode,
@@ -12,24 +12,31 @@ import {
 import { renderAll } from './render.js';
 import { openCameraModal } from './photos.js';
 
+const SCAN_COOLDOWN_MS = 2500;
+
 let barcodeStream = null;
 let barcodeZxingControls = null;
 let barcodeDetectTimer = null;
 let isLookingUpBarcode = false;
 let pendingBarcodeIssue = null;
+let lastScannedCode = '';
+let lastScannedAt = 0;
 
 function addBarcodeDishToSession(dish, toastMessage) {
   state.currentSession.dishes.push(dish);
   state.currentSession.isSaved = false;
   appendMealTitle(dish.name);
-  if (state.activeScope === 'daily') {
-    state.activeScope = 'meal';
-    syncUrlState();
-  }
-  closeBarcodeModal();
   renderAll();
   scheduleAutoSave(0);
   showToast(toastMessage);
+
+  // Keep modal open for continuous scanning; reset manual input & issue box
+  pendingBarcodeIssue = null;
+  els.barcodeNotfoundBox.hidden = true;
+  els.barcodeManualInput.value = '';
+  els.barcodeStatus.textContent = barcodeStream
+    ? `${toastMessage}（続けて読み取れます）`
+    : toastMessage;
 }
 
 export function renderSavedBarcodesList() {
@@ -73,7 +80,7 @@ export function renderSavedBarcodesList() {
               const dish = instantiateDishFromSavedBarcode(item);
               addBarcodeDishToSession(
                 dish,
-                `「${dish.name}」を追加しました（記憶済み・${item.calories} kcal）`
+                `「${dish.name}」を追加しました（${item.calories} kcal）`
               );
             }
           },
@@ -110,6 +117,8 @@ export function closeBarcodeModal() {
   stopBarcodeCamera();
   isLookingUpBarcode = false;
   pendingBarcodeIssue = null;
+  lastScannedCode = '';
+  lastScannedAt = 0;
   els.barcodeModal.hidden = true;
 }
 
@@ -122,13 +131,20 @@ function showBarcodeIssue({ barcode, message, previewText = '', productNameHint 
   els.barcodeNotfoundBox.hidden = false;
 }
 
-export async function lookupBarcode(rawCode) {
+export async function lookupBarcode(rawCode, { fromCamera = false } = {}) {
   const code = String(rawCode || '').replace(/[^\d]/g, '');
   if (!/^\d{8,14}$/.test(code)) {
     showToast('バーコード番号（8〜14桁の数字）を入力してください');
     return;
   }
   if (!auth.currentUser || state.authPhase !== 'approved' || isLookingUpBarcode) return;
+
+  const now = Date.now();
+  if (fromCamera && code === lastScannedCode && now - lastScannedAt < SCAN_COOLDOWN_MS) {
+    return;
+  }
+  lastScannedCode = code;
+  lastScannedAt = now;
 
   // 1. Check user's Firestore barcode cache first (instant & works offline)
   const cached = state.userBarcodesByCode[code];
@@ -148,7 +164,6 @@ export async function lookupBarcode(rawCode) {
   }
 
   isLookingUpBarcode = true;
-  stopBarcodeCamera();
   pendingBarcodeIssue = null;
   els.barcodeManualInput.value = code;
   els.barcodeNotfoundBox.hidden = true;
@@ -192,12 +207,12 @@ export async function lookupBarcode(rawCode) {
 
       addBarcodeDishToSession(
         data.dish,
-        `「${data.dish.name}」を追加し、自動保存しました（${kcal} kcal）`
+        `「${data.dish.name}」を追加しました（${kcal} kcal）`
       );
       return;
     }
 
-    els.barcodeStatus.textContent = '別のバーコードを入力するか、成分表示を撮影してください';
+    els.barcodeStatus.textContent = '別のバーコードを読み取るか、成分表示を撮影してください';
     showBarcodeIssue({
       barcode: code,
       message: `バーコード（${code}）の商品データが見つかりませんでした。パッケージの栄養成分表示を撮ると次からはバーコードだけで追加できます。`
@@ -215,6 +230,8 @@ export async function openBarcodeModal() {
   if (!auth.currentUser || state.authPhase !== 'approved') return;
 
   pendingBarcodeIssue = null;
+  lastScannedCode = '';
+  lastScannedAt = 0;
   els.barcodeModal.hidden = false;
   els.barcodeNotfoundBox.hidden = true;
   els.barcodeIssuePreview.hidden = true;
@@ -247,7 +264,7 @@ export async function openBarcodeModal() {
     barcodeStream = stream;
     els.barcodeVideo.srcObject = stream;
     await els.barcodeVideo.play().catch(() => {});
-    els.barcodeStatus.textContent = 'バーコードを枠内に映してください';
+    els.barcodeStatus.textContent = 'バーコードを枠内に映してください（連続読み取り対応）';
 
     // Prefer native BarcodeDetector when available (Chrome/Android), fall back to ZXing (iOS Safari)
     if (typeof window.BarcodeDetector === 'function') {
@@ -262,7 +279,7 @@ export async function openBarcodeModal() {
           try {
             const barcodes = await detector.detect(els.barcodeVideo);
             const hit = barcodes.find((b) => /^\d{8,14}$/.test(b.rawValue || ''));
-            if (hit) lookupBarcode(hit.rawValue);
+            if (hit) lookupBarcode(hit.rawValue, { fromCamera: true });
           } catch {
             /* ignore single-frame detection errors */
           }
@@ -285,7 +302,7 @@ export async function openBarcodeModal() {
       if (!result || isLookingUpBarcode || els.barcodeModal.hidden) return;
       const text = result.getText ? result.getText() : String(result);
       if (/^\d{8,14}$/.test(text)) {
-        lookupBarcode(text);
+        lookupBarcode(text, { fromCamera: true });
       }
     });
   } catch (err) {
@@ -302,7 +319,7 @@ export function initBarcodeUI() {
   els.btnCloseBarcode.addEventListener('click', closeBarcodeModal);
   els.barcodeManualForm.addEventListener('submit', (e) => {
     e.preventDefault();
-    lookupBarcode(els.barcodeManualInput.value);
+    lookupBarcode(els.barcodeManualInput.value, { fromCamera: false });
   });
   els.btnBarcodePhotoLabel.addEventListener('click', () => {
     const capture = pendingBarcodeIssue
@@ -320,7 +337,7 @@ export function initBarcodeUI() {
     const kcal = Math.round(rawDish.baseNutrients?.calories || 0);
     addBarcodeDishToSession(
       rawDish,
-      `「${rawDish.name}」を追加し、自動保存しました（${kcal} kcal）`
+      `「${rawDish.name}」を追加しました（${kcal} kcal）`
     );
   });
 }

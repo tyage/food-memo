@@ -23,12 +23,14 @@ import {
 } from './storage.js';
 import {
   setNavigationHandlers,
+  getDailyAnalysisSnapshot,
   renderViewShell,
   renderDateNav,
   renderSaveFooter,
   renderAnalysisAndCharts,
   renderAll
 } from './render.js';
+import { buildAdviceContext, requestAiAdvice } from './advice.js';
 import {
   initAuthSync,
   updateStandaloneBrowserLink,
@@ -144,10 +146,6 @@ async function handleFreeDishSubmit(e) {
     appendMealTitle(res.data?.mealTitle || newDishes[0].name);
     els.dishFreeInput.value = '';
 
-    if (state.activeScope === 'daily') {
-      state.activeScope = 'meal';
-      syncUrlState();
-    }
     renderAll();
     scheduleAutoSave(0);
 
@@ -203,8 +201,14 @@ function bindEvents() {
 
   els.dishInputForm.addEventListener('submit', handleFreeDishSubmit);
 
+  els.btnAiAdvice.addEventListener('click', () => {
+    const { dishes, loggedMealIds } = getDailyAnalysisSnapshot();
+    if (dishes.length === 0) return;
+    requestAiAdvice(buildAdviceContext(dishes, loggedMealIds), { onUpdate: renderAnalysisAndCharts });
+  });
+
   for (const [btn, scope] of [
-    [els.tabScopeMeal, 'meal'],
+    [els.tabScopeCurrent, 'current'],
     [els.tabScopeDaily, 'daily']
   ]) {
     btn.addEventListener('click', () => {
@@ -254,12 +258,11 @@ function bindEvents() {
   updateConnectivityUI();
   window.addEventListener('online', () => {
     updateConnectivityUI();
-    if (state.authPhase === 'approved') renderAnalysisAndCharts();
     showToast('オンラインに復帰しました。記録を同期します');
   });
   window.addEventListener('offline', () => {
     updateConnectivityUI();
-    showToast('オフラインです（閲覧・記憶済みバーコードの追加はそのまま使えます）');
+    showToast('オフラインです（閲覧・履歴・記憶済みバーコードの追加はそのまま使えます）');
   });
 
   let lastKnownToday = getTodayKey();

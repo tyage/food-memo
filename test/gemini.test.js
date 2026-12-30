@@ -90,8 +90,8 @@ describe('server/gemini AI helpers', () => {
 
     const res = await generateAdviceWithGemini(
       {
-        scope: 'meal',
-        mealType: 'breakfast',
+        scope: 'current',
+        loggedMealIds: ['breakfast'],
         dishes: [
           {
             name: '食パン',
@@ -99,15 +99,14 @@ describe('server/gemini AI helpers', () => {
             baseNutrients: { calories: 158, protein: 5.3, fat: 2.6, carbs: 28, sugar: 25.5, fiber: 2.5, salt: 0.8 }
           }
         ],
-        otherMealsToday: [{ mealType: 'lunch', dishes: ['鮭定食'] }],
         profile: { goal: 'maintain', gender: 'female', targetCalories: 1950 }
       },
       { fetchImpl }
     );
 
     assert.match(capturedPrompt, /食パン/);
-    assert.match(capturedPrompt, /鮭定食/);
-    assert.match(capturedPrompt, /昼食や夕食/);
+    assert.match(capturedPrompt, /25%/);
+    assert.match(capturedPrompt, /昼食・夕食/);
     assert.ok(res.advice.goodPoint.includes('食パン'));
     assert.ok(res.advice.improvePoint.includes('昼食や夕食'));
   });

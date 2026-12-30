@@ -1,16 +1,13 @@
-import { MEAL_SLOTS } from '../shared/nutritionData.js';
 import { auth } from './firebase.js';
 import { fetchMealAdviceApi } from './api.js';
-import { state, getTodayLog } from './state.js';
+import { showToast } from './dom.js';
+import { state } from './state.js';
 
-const STORAGE_KEY = 'spoon_ai_advice_v1';
+const STORAGE_KEY = 'spoon_ai_advice_v2';
 const MAX_CACHE_ENTRIES = 25;
 
 const cache = new Map();
 const inflightSigs = new Set();
-const failedSigs = new Set();
-let debounceTimer = null;
-let activeSignature = '';
 
 function loadSessionCache() {
   try {
@@ -39,87 +36,68 @@ function persistSessionCache() {
 
 loadSessionCache();
 
-function buildOtherMealsToday(scope) {
-  if (scope === 'daily') return [];
-  const todayLog = getTodayLog();
-  return MEAL_SLOTS.filter((s) => s.id !== state.activeMealType)
-    .map((s) => {
-      const entry = todayLog[s.id];
-      const names = (entry?.dishes || []).map((d) => d.name).filter(Boolean);
-      return names.length > 0 ? { mealType: s.id, dishes: names } : null;
-    })
-    .filter(Boolean);
-}
-
-export function buildAdviceContext(targetDishes) {
+export function buildAdviceContext(targetDishes, loggedMealIds) {
   const scope = state.activeScope;
-  const mealType = state.activeMealType;
-  const otherMealsToday = buildOtherMealsToday(scope);
   const compactDishes = targetDishes.map((d) => ({
     name: d.name,
     unitLabel: d.unitLabel || '',
     ratio: Number(d.ratio) || 1,
     baseNutrients: d.baseNutrients || {}
   }));
+  const sortedMealIds = [...new Set(loggedMealIds)].sort();
 
   const signature = JSON.stringify({
     scope,
-    mealType: scope === 'daily' ? 'daily' : mealType,
+    loggedMealIds: sortedMealIds,
     profile: state.profile,
-    dishes: compactDishes.map((d) => [d.name, d.ratio, Math.round(d.baseNutrients.calories || 0)]),
-    other: otherMealsToday
+    dishes: compactDishes.map((d) => [d.name, d.ratio, Math.round(d.baseNutrients.calories || 0)])
   });
 
   return {
     signature,
     payload: {
       scope,
-      mealType,
+      loggedMealIds: sortedMealIds,
       dishes: compactDishes,
-      otherMealsToday,
       profile: state.profile
     }
   };
 }
 
-export function getCachedAdvice(signature) {
-  return cache.get(signature) || null;
+export function getAdviceState(signature) {
+  return {
+    advice: cache.get(signature) || null,
+    loading: inflightSigs.has(signature)
+  };
 }
 
-export function ensureAdvice(ctx, { onUpdate } = {}) {
-  activeSignature = ctx.signature;
+export async function requestAiAdvice(ctx, { onUpdate } = {}) {
   if (!auth.currentUser || state.authPhase !== 'approved') return;
-  if (!navigator.onLine) return;
-  if (cache.has(ctx.signature) || inflightSigs.has(ctx.signature) || failedSigs.has(ctx.signature)) {
+  if (!navigator.onLine) {
+    showToast('オフラインのためAIアドバイスを取得できません');
     return;
   }
+  if (inflightSigs.has(ctx.signature)) return;
 
-  clearTimeout(debounceTimer);
-  debounceTimer = setTimeout(async () => {
-    debounceTimer = null;
-    if (activeSignature !== ctx.signature) return;
-    if (!auth.currentUser || state.authPhase !== 'approved' || inflightSigs.has(ctx.signature)) {
+  inflightSigs.add(ctx.signature);
+  onUpdate?.();
+
+  try {
+    const res = await fetchMealAdviceApi(ctx.payload);
+    if (!res.ok || !res.data?.advice) {
+      showToast(res.data?.error || 'AIアドバイスの取得に失敗しました');
       return;
     }
-
-    inflightSigs.add(ctx.signature);
-    try {
-      const res = await fetchMealAdviceApi(ctx.payload);
-      if (!res.ok || !res.data?.advice) {
-        failedSigs.add(ctx.signature);
-        return;
-      }
-      cache.delete(ctx.signature);
-      cache.set(ctx.signature, res.data.advice);
-      while (cache.size > MAX_CACHE_ENTRIES) {
-        cache.delete(cache.keys().next().value);
-      }
-      persistSessionCache();
-    } catch {
-      failedSigs.add(ctx.signature);
-    } finally {
-      inflightSigs.delete(ctx.signature);
-      if (ctx.signature === activeSignature) onUpdate?.();
+    cache.delete(ctx.signature);
+    cache.set(ctx.signature, res.data.advice);
+    while (cache.size > MAX_CACHE_ENTRIES) {
+      cache.delete(cache.keys().next().value);
     }
-  }, 550);
+    persistSessionCache();
+  } catch {
+    showToast('AIアドバイスの取得に失敗しました');
+  } finally {
+    inflightSigs.delete(ctx.signature);
+    onUpdate?.();
+  }
 }

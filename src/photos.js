@@ -2,7 +2,7 @@ import { MEAL_SLOTS } from '../shared/nutritionData.js';
 import { auth } from './firebase.js';
 import { analyzeMealImage } from './api.js';
 import { showToast } from './dom.js';
-import { MAX_PHOTOS_PER_MEAL, state, els, syncUrlState, appendMealTitle } from './state.js';
+import { MAX_PHOTOS_PER_MEAL, state, els, appendMealTitle } from './state.js';
 import { scheduleAutoSave, saveUserBarcode } from './storage.js';
 import { renderAll } from './render.js';
 
@@ -164,10 +164,6 @@ export async function handlePhotoFiles(fileList, barcodeCapture = null) {
     }
 
     if (addedPhotos > 0 || addedDishCount > 0) {
-      if (state.activeScope === 'daily') {
-        state.activeScope = 'meal';
-        syncUrlState();
-      }
       renderAll();
       scheduleAutoSave(0);
 

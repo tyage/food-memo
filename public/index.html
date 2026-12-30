@@ -164,6 +164,10 @@
               </div>
             </form>
 
+            <div id="recent-dishes-section" class="recent-dishes-section" hidden>
+              <div id="recent-dishes-list" class="recent-dishes-list" aria-label="よく食べるメニュー"></div>
+            </div>
+
             <div id="save-footer-row" class="save-footer-row" hidden>
               <span id="save-status-text" class="save-status-text"></span>
               <div class="save-footer-actions">
@@ -179,14 +183,15 @@
         <!-- Right Column: Advice & Nutrition Breakdown -->
         <section class="workspace-surface" aria-label="栄養分析とアドバイス">
           <div class="scope-bar">
-            <div class="segmented-tabs" role="tablist" aria-label="表示範囲">
-              <button id="tab-scope-meal" type="button" class="seg-tab is-active" data-scope="meal">
-                この1食
+            <div class="segmented-tabs" role="tablist" aria-label="評価基準">
+              <button id="tab-scope-current" type="button" class="seg-tab is-active" data-scope="current">
+                現在まで
               </button>
               <button id="tab-scope-daily" type="button" class="seg-tab" data-scope="daily">
-                1日合計
+                1日基準
               </button>
             </div>
+            <span id="scope-basis-caption" class="scope-basis-caption tabular"></span>
           </div>
 
           <!-- Shown when there are no dishes to analyze -->
@@ -200,10 +205,12 @@
               <div class="advisor-header">
                 <img class="minori-avatar" src="/assets/minori-avatar.jpg" alt="管理栄養士 みのり" />
                 <div class="advisor-score-group">
-                  <div class="score-line tabular">
-                    <span id="health-score-num" class="score-value">0</span>
-                    <span class="score-unit">点</span>
-                    <span id="advice-rank-label" class="rank-label"></span>
+                  <div class="score-line-row">
+                    <div class="score-line tabular">
+                      <span id="health-score-num" class="score-value">0</span>
+                      <span class="score-unit">点</span>
+                    </div>
+                    <button id="btn-ai-advice" type="button" class="btn-text">みのりに詳しく聞く</button>
                   </div>
                   <h3 id="advisor-headline" class="advice-headline"></h3>
                 </div>

@@ -1,11 +1,12 @@
 import {
   NUTRIENT_DEFS,
   MEAL_SLOTS,
+  computeLoggedMealRatio,
   computeTargets,
   sumNutrients,
   evaluateNutrition
 } from '../shared/nutritionData.js';
-import { el } from './dom.js';
+import { el, showToast } from './dom.js';
 import {
   PHOTO_PLACEHOLDER,
   state,
@@ -13,10 +14,12 @@ import {
   getTodayKey,
   formatShortDateLabel,
   formatDateNavLabel,
-  getTodayLog
+  getTodayLog,
+  appendMealTitle,
+  sanitizeNutrientMap
 } from './state.js';
 import { scheduleAutoSave, cancelPendingAutoSave } from './storage.js';
-import { buildAdviceContext, getCachedAdvice, ensureAdvice } from './advice.js';
+import { buildAdviceContext, getAdviceState } from './advice.js';
 
 let onSelectMealSlot = () => {};
 let onChangeViewDate = () => {};
@@ -55,22 +58,70 @@ function computeZoneGeometry(def, value, band) {
   return { optLeft, optWidth, fillPct: Math.max(0, Math.min(100, fillPct)) };
 }
 
-function getEffectiveDailyDishes() {
+export function getDailyAnalysisSnapshot() {
   const todayLog = getTodayLog();
-  const combined = [];
+  const dishes = [];
+  const loggedMealIds = [];
+
   for (const slot of MEAL_SLOTS) {
     if (slot.id === state.activeMealType && !state.currentSession.isSaved) {
       if (state.currentSession.dishes.length > 0) {
-        combined.push(...state.currentSession.dishes);
+        dishes.push(...state.currentSession.dishes);
+        loggedMealIds.push(slot.id);
       }
       continue;
     }
     const entry = todayLog[slot.id];
-    if (entry?.dishes) {
-      combined.push(...entry.dishes);
+    if (entry?.dishes?.length > 0) {
+      dishes.push(...entry.dishes);
+      loggedMealIds.push(slot.id);
     }
   }
-  return combined;
+  return { dishes, loggedMealIds };
+}
+
+function collectFrequentRecentDishes() {
+  const activeNames = new Set(
+    state.currentSession.dishes.map((d) => String(d.name || '').trim().toLowerCase())
+  );
+  const byName = new Map();
+  const dateKeys = Object.keys(state.logsByDate).sort((a, b) => b.localeCompare(a));
+
+  dateKeys.forEach((dateKey, dateIdx) => {
+    const dayLog = state.logsByDate[dateKey];
+    if (!dayLog) return;
+    for (const slot of MEAL_SLOTS) {
+      const entry = dayLog[slot.id];
+      if (!entry?.dishes?.length) continue;
+      for (const dish of entry.dishes) {
+        const name = String(dish?.name || '').trim();
+        if (!name || !dish.baseNutrients) continue;
+        const key = name.toLowerCase();
+        if (activeNames.has(key)) continue;
+        const existing = byName.get(key);
+        if (existing) {
+          existing.count += 1;
+        } else {
+          byName.set(key, {
+            name,
+            category: dish.category || '一品料理',
+            unitLabel: dish.unitLabel || '1人前',
+            baseNutrients: dish.baseNutrients,
+            count: 1,
+            recencyRank: dateIdx
+          });
+        }
+      }
+    }
+  });
+
+  return [...byName.values()]
+    .sort((a, b) => {
+      const scoreA = a.count * 2 + Math.max(0, 7 - a.recencyRank);
+      const scoreB = b.count * 2 + Math.max(0, 7 - b.recencyRank);
+      return scoreB - scoreA || a.recencyRank - b.recencyRank;
+    })
+    .slice(0, 6);
 }
 
 export function renderHeaderControls() {
@@ -307,6 +358,47 @@ const PORTION_CHOICES = [
   { label: '1.5', val: 1.5 }
 ];
 
+function renderRecentDishes() {
+  const recent = collectFrequentRecentDishes();
+  els.recentDishesSection.hidden = recent.length === 0;
+  if (recent.length === 0) {
+    els.recentDishesList.replaceChildren();
+    return;
+  }
+
+  els.recentDishesList.replaceChildren(
+    ...recent.map((item) => {
+      const kcal = Math.round(item.baseNutrients?.calories || 0);
+      return el(
+        'button',
+        {
+          type: 'button',
+          className: 'recent-dish-chip',
+          onClick: () => {
+            const added = {
+              instanceId: `recent_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              foodId: null,
+              name: item.name,
+              category: item.category,
+              unitLabel: item.unitLabel,
+              ratio: 1.0,
+              baseNutrients: sanitizeNutrientMap(item.baseNutrients)
+            };
+            state.currentSession.dishes.push(added);
+            state.currentSession.isSaved = false;
+            appendMealTitle(added.name);
+            renderAll();
+            scheduleAutoSave(0);
+            showToast(`「${added.name}」を追加しました（${kcal} kcal）`);
+          }
+        },
+        el('span', null, `+ ${item.name}`),
+        el('span', { className: 'recent-dish-kcal tabular' }, `${kcal}`)
+      );
+    })
+  );
+}
+
 export function renderDishesList() {
   const dishes = state.currentSession.dishes;
   const mealTotals = sumNutrients(dishes);
@@ -324,104 +416,118 @@ export function renderDishesList() {
         '写真を撮るか、バーコード・下の入力欄から食べたものを追加してください。'
       )
     );
-    return;
-  }
+  } else {
+    els.dishList.replaceChildren(
+      ...dishes.map((dish) => {
+        const r = Number(dish.ratio) || 1;
+        const kcal = Math.round((dish.baseNutrients.calories || 0) * r);
+        const p = ((dish.baseNutrients.protein || 0) * r).toFixed(1);
+        const f = ((dish.baseNutrients.fat || 0) * r).toFixed(1);
+        const c = ((dish.baseNutrients.carbs || 0) * r).toFixed(1);
 
-  els.dishList.replaceChildren(
-    ...dishes.map((dish) => {
-      const r = Number(dish.ratio) || 1;
-      const kcal = Math.round((dish.baseNutrients.calories || 0) * r);
-      const p = ((dish.baseNutrients.protein || 0) * r).toFixed(1);
-      const f = ((dish.baseNutrients.fat || 0) * r).toFixed(1);
-      const c = ((dish.baseNutrients.carbs || 0) * r).toFixed(1);
-
-      return el(
-        'div',
-        { className: 'dish-item' },
-        el(
+        return el(
           'div',
-          { className: 'dish-info' },
-          el('div', { className: 'dish-name' }, dish.name),
-          el('div', { className: 'dish-meta tabular' }, `${kcal} kcal   P ${p}g  F ${f}g  C ${c}g`)
-        ),
-        el(
-          'div',
-          { className: 'dish-controls' },
+          { className: 'dish-item' },
           el(
             'div',
-            { className: 'portion-group', 'aria-label': `${dish.name}の分量倍率` },
-            ...PORTION_CHOICES.map((pc) =>
-              el(
-                'button',
-                {
-                  type: 'button',
-                  className: Math.abs(r - pc.val) < 0.05 ? 'portion-btn is-active' : 'portion-btn',
-                  onClick: () => {
-                    dish.ratio = pc.val;
-                    state.currentSession.isSaved = false;
-                    renderAll();
-                    scheduleAutoSave(350);
-                  }
-                },
-                pc.label
-              )
-            )
+            { className: 'dish-info' },
+            el('div', { className: 'dish-name' }, dish.name),
+            el('div', { className: 'dish-meta tabular' }, `${kcal} kcal   P ${p}g  F ${f}g  C ${c}g`)
           ),
           el(
-            'button',
-            {
-              type: 'button',
-              className: 'btn-remove-dish',
-              'aria-label': `${dish.name}を削除`,
-              onClick: () => {
-                state.currentSession.dishes = state.currentSession.dishes.filter(
-                  (d) => d.instanceId !== dish.instanceId
-                );
-                state.currentSession.isSaved = false;
-                renderAll();
-                if (state.currentSession.dishes.length > 0) {
-                  scheduleAutoSave(0);
-                } else {
-                  cancelPendingAutoSave();
+            'div',
+            { className: 'dish-controls' },
+            el(
+              'div',
+              { className: 'portion-group', 'aria-label': `${dish.name}の分量倍率` },
+              ...PORTION_CHOICES.map((pc) =>
+                el(
+                  'button',
+                  {
+                    type: 'button',
+                    className: Math.abs(r - pc.val) < 0.05 ? 'portion-btn is-active' : 'portion-btn',
+                    onClick: () => {
+                      dish.ratio = pc.val;
+                      state.currentSession.isSaved = false;
+                      renderAll();
+                      scheduleAutoSave(350);
+                    }
+                  },
+                  pc.label
+                )
+              )
+            ),
+            el(
+              'button',
+              {
+                type: 'button',
+                className: 'btn-remove-dish',
+                'aria-label': `${dish.name}を削除`,
+                onClick: () => {
+                  state.currentSession.dishes = state.currentSession.dishes.filter(
+                    (d) => d.instanceId !== dish.instanceId
+                  );
+                  state.currentSession.isSaved = false;
+                  renderAll();
+                  if (state.currentSession.dishes.length > 0) {
+                    scheduleAutoSave(0);
+                  } else {
+                    cancelPendingAutoSave();
+                  }
                 }
-              }
-            },
-            '×'
+              },
+              '×'
+            )
           )
-        )
-      );
-    })
-  );
+        );
+      })
+    );
+  }
+
+  renderRecentDishes();
 }
 
 export function renderAnalysisAndCharts() {
   const isDaily = state.activeScope === 'daily';
-  els.tabScopeMeal.classList.toggle('is-active', !isDaily);
+  els.tabScopeCurrent.classList.toggle('is-active', !isDaily);
   els.tabScopeDaily.classList.toggle('is-active', isDaily);
 
-  const targetDishes = isDaily ? getEffectiveDailyDishes() : state.currentSession.dishes;
+  const { dishes: targetDishes, loggedMealIds } = getDailyAnalysisSnapshot();
   const hasData = targetDishes.length > 0;
 
   els.analysisEmptyState.hidden = hasData;
   els.analysisContent.hidden = !hasData;
-  if (!hasData) return;
+  if (!hasData) {
+    els.scopeBasisCaption.textContent = '';
+    return;
+  }
 
-  const ctx = buildAdviceContext(targetDishes);
-  const cachedAdvice = getCachedAdvice(ctx.signature);
+  const ratio = isDaily ? 1.0 : computeLoggedMealRatio(loggedMealIds);
+  const pct = Math.round(ratio * 100);
+  if (isDaily) {
+    els.scopeBasisCaption.textContent = '1日目標 100%';
+  } else {
+    const mainLabels = MEAL_SLOTS.filter((s) => s.ratio > 0 && loggedMealIds.includes(s.id)).map(
+      (s) => s.label
+    );
+    els.scopeBasisCaption.textContent =
+      mainLabels.length > 0 ? `${mainLabels.join('・')} (${pct}%)` : `間食 (${pct}%)`;
+  }
+
+  const ctx = buildAdviceContext(targetDishes, loggedMealIds);
+  const adviceState = getAdviceState(ctx.signature);
 
   const totals = sumNutrients(targetDishes);
-  const targets = computeTargets(state.profile, state.activeScope, state.activeMealType);
+  const targets = computeTargets(state.profile, state.activeScope, ratio);
   const evaluation = evaluateNutrition(totals, targets, {
     scope: state.activeScope,
-    customAiAdvice: cachedAdvice
+    customAiAdvice: adviceState.advice
   });
 
   els.healthScoreNum.textContent = evaluation.score;
-  els.adviceRankLabel.className = 'rank-label';
-  if (evaluation.rank.tone === 'caution') els.adviceRankLabel.classList.add('tone-caution');
-  if (evaluation.rank.tone === 'recover') els.adviceRankLabel.classList.add('tone-recover');
-  els.adviceRankLabel.textContent =
-    evaluation.rank.grade === '-' ? '' : `${evaluation.rank.grade}ランク`;
+  els.btnAiAdvice.hidden = Boolean(adviceState.advice);
+  els.btnAiAdvice.disabled = adviceState.loading;
+  els.btnAiAdvice.textContent = adviceState.loading ? '考え中…' : 'みのりに詳しく聞く';
 
   els.advisorHeadline.textContent = evaluation.advice.headline;
   els.adviceGoodText.textContent = evaluation.advice.goodPoint;
@@ -483,8 +589,6 @@ export function renderAnalysisAndCharts() {
       );
     })
   );
-
-  ensureAdvice(ctx, { onUpdate: renderAnalysisAndCharts });
 }
 
 export function renderAll() {

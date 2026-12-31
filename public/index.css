@@ -912,15 +912,14 @@ select {
   line-height: 1.1;
 }
 
-.score-value.is-pending {
-  font-size: 1rem;
-  font-weight: 600;
-  color: var(--text-secondary);
-}
-
 .score-unit {
   font-size: 0.88rem;
   color: var(--text-secondary);
+}
+
+.advice-status-note {
+  font-size: 0.78rem;
+  color: var(--text-muted);
 }
 
 .advice-headline {
@@ -1082,11 +1081,6 @@ select {
   bottom: 0;
   left: 0;
   background: var(--primary);
-}
-
-.nutrient-bar-fill.is-progress {
-  background: var(--primary);
-  opacity: 0.5;
 }
 
 .nutrient-bar-fill.is-low {

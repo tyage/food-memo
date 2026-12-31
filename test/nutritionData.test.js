@@ -2,7 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   NUTRIENT_DEFS,
-  isDailyEvaluationFinal,
+  computeEvaluationContext,
   computeTargets,
   sumNutrients,
   evaluateNutrition
@@ -35,28 +35,46 @@ const SPINACH = {
   }
 };
 
-describe('nutritionData calculations (2025 DRI daily targets)', () => {
-  it('determines when daily score is final vs in progress', () => {
-    assert.equal(isDailyEvaluationFinal({ isPastDate: true, loggedMealIds: ['breakfast'], calories: 300, targetCalories: 1950 }), true);
-    assert.equal(isDailyEvaluationFinal({ isPastDate: false, loggedMealIds: ['breakfast'], calories: 450, targetCalories: 1950 }), false);
-    assert.equal(isDailyEvaluationFinal({ isPastDate: false, loggedMealIds: ['breakfast', 'lunch'], calories: 1100, targetCalories: 1950 }), false);
-    assert.equal(isDailyEvaluationFinal({ isPastDate: false, loggedMealIds: ['lunch', 'dinner'], calories: 1400, targetCalories: 1950 }), true);
-    assert.equal(isDailyEvaluationFinal({ isPastDate: false, loggedMealIds: ['breakfast', 'lunch'], calories: 1500, targetCalories: 1950 }), true);
+describe('nutritionData calculations (2025 DRI per-meal cumulative targets)', () => {
+  it('computes evaluation context and cumulative ratio (25/40/35) for mid-day vs completed days', () => {
+    const breakfast = computeEvaluationContext({ isPastDate: false, loggedMealIds: ['breakfast'] });
+    assert.equal(breakfast.ratio, 0.25);
+    assert.equal(breakfast.isFullDay, false);
+    assert.equal(breakfast.nutrientTitle, '朝食の栄養素');
+
+    const thruLunch = computeEvaluationContext({ isPastDate: false, loggedMealIds: ['breakfast', 'lunch'] });
+    assert.equal(thruLunch.ratio, 0.65);
+    assert.equal(thruLunch.nutrientTitle, '朝・昼までの栄養素');
+
+    const withDinner = computeEvaluationContext({ isPastDate: false, loggedMealIds: ['lunch', 'dinner'] });
+    assert.equal(withDinner.ratio, 1.0);
+    assert.equal(withDinner.isFullDay, true);
+    assert.equal(withDinner.nutrientTitle, '1日の栄養素');
+
+    const pastDay = computeEvaluationContext({ isPastDate: true, loggedMealIds: ['breakfast'] });
+    assert.equal(pastDay.ratio, 1.0);
+    assert.equal(pastDay.isFullDay, true);
+
+    const snackOnly = computeEvaluationContext({ isPastDate: false, loggedMealIds: ['snack'] });
+    assert.equal(snackOnly.ratio, 0.15);
+    assert.equal(snackOnly.nutrientTitle, '間食の栄養素');
   });
 
-  it('computes all 14 daily nutrient target bands aligned with 2025 Japanese DRI', () => {
+  it('computes all 14 nutrient target bands aligned with 2025 Japanese DRI', () => {
     for (const gender of ['female', 'male']) {
       for (const goal of ['lose', 'maintain', 'muscle']) {
-        const targets = computeTargets({ gender, goal, targetCalories: 2000 });
-        for (const def of NUTRIENT_DEFS) {
-          assert.ok(targets[def.key], `missing target for ${def.key}`);
-          assert.equal(typeof targets[def.key].target, 'number');
+        for (const ratio of [0.25, 0.65, 1.0]) {
+          const targets = computeTargets({ gender, goal, targetCalories: 2000 }, ratio);
+          for (const def of NUTRIENT_DEFS) {
+            assert.ok(targets[def.key], `missing target for ${def.key}`);
+            assert.equal(typeof targets[def.key].target, 'number');
+          }
         }
       }
     }
 
-    const femaleDaily = computeTargets({ gender: 'female', goal: 'maintain', targetCalories: 1950 });
-    const maleDaily = computeTargets({ gender: 'male', goal: 'maintain', targetCalories: 2300 });
+    const femaleDaily = computeTargets({ gender: 'female', goal: 'maintain', targetCalories: 1950 }, 1.0);
+    const maleDaily = computeTargets({ gender: 'male', goal: 'maintain', targetCalories: 2300 }, 1.0);
     assert.equal(maleDaily.fiber.min, 22);
     assert.equal(femaleDaily.fiber.min, 18);
     assert.equal(maleDaily.salt.max, 7.5);
@@ -83,23 +101,18 @@ describe('nutritionData calculations (2025 DRI daily targets)', () => {
 
   it('evaluates nutrition into 0-100 score, PFC percent summing to 100, and severity-sorted gaps', () => {
     const totals = sumNutrients([RICE, CHICKEN, SPINACH]);
-    const targets = computeTargets({ gender: 'female', goal: 'lose', targetCalories: 1650 });
+    const targets = computeTargets({ gender: 'female', goal: 'lose', targetCalories: 1650 }, 0.4);
+    const evaluation = evaluateNutrition(totals, targets, { scopeLabel: '昼食' });
 
-    const inProgress = evaluateNutrition(totals, targets, { isFinal: false });
-    assert.equal(inProgress.isFinal, false);
-    assert.match(inProgress.advice.headline, /夕食まで記録/);
+    assert.ok(evaluation.score >= 20 && evaluation.score <= 100);
+    assert.equal(evaluation.pfcPercent.p + evaluation.pfcPercent.f + evaluation.pfcPercent.c, 100);
+    assert.equal(Object.keys(evaluation.statuses).length, NUTRIENT_DEFS.length);
+    assert.ok(evaluation.advice.headline.length > 0);
+    assert.ok(evaluation.advice.goodPoint.length > 0);
+    assert.ok(evaluation.advice.improvePoint.length > 0);
 
-    const finalEval = evaluateNutrition(totals, targets, { isFinal: true });
-    assert.equal(finalEval.isFinal, true);
-    assert.ok(finalEval.score >= 20 && finalEval.score <= 100);
-    assert.equal(finalEval.pfcPercent.p + finalEval.pfcPercent.f + finalEval.pfcPercent.c, 100);
-    assert.equal(Object.keys(finalEval.statuses).length, NUTRIENT_DEFS.length);
-    assert.ok(finalEval.advice.headline.length > 0);
-    assert.ok(finalEval.advice.goodPoint.length > 0);
-    assert.ok(finalEval.advice.improvePoint.length > 0);
-
-    for (let i = 1; i < finalEval.deficient.length; i++) {
-      assert.ok(finalEval.deficient[i - 1].gapRatio >= finalEval.deficient[i].gapRatio);
+    for (let i = 1; i < evaluation.deficient.length; i++) {
+      assert.ok(evaluation.deficient[i - 1].gapRatio >= evaluation.deficient[i].gapRatio);
     }
   });
 });

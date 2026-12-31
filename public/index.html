@@ -181,10 +181,10 @@
         </section>
 
         <!-- Analysis & Advice -->
-        <section class="workspace-surface" aria-label="1日の栄養バランスとアドバイス">
+        <section class="workspace-surface" aria-label="栄養バランスとアドバイス">
           <!-- Shown when there are no dishes to analyze -->
           <div id="analysis-empty-state" class="empty-analysis">
-            <p class="empty-analysis-text">食事の写真を撮るか料理を追加すると、1日分の栄養バランスと管理栄養士みのりのアドバイスが表示されます。</p>
+            <p class="empty-analysis-text">食事の写真を撮るか料理を追加すると、栄養バランスと管理栄養士みのりのアドバイスが表示されます。</p>
           </div>
 
           <!-- Shown only when there are dishes to analyze -->
@@ -196,9 +196,9 @@
                   <div class="score-line-row">
                     <div class="score-line tabular">
                       <span id="health-score-num" class="score-value">0</span>
-                      <span id="health-score-unit" class="score-unit">点</span>
+                      <span class="score-unit">点</span>
                     </div>
-                    <button id="btn-ai-advice" type="button" class="btn-text">みのりに詳しく聞く</button>
+                    <span id="advice-status-note" class="advice-status-note" hidden>みのりが確認中…</span>
                   </div>
                   <h3 id="advisor-headline" class="advice-headline"></h3>
                 </div>
@@ -249,7 +249,7 @@
 
             <div class="surface-block">
               <div class="block-header">
-                <h2 class="block-title">1日の栄養素</h2>
+                <h2 id="nutrient-section-title" class="block-title">1日の栄養素</h2>
               </div>
 
               <div id="nutrient-rows" class="nutrient-rows tabular"></div>

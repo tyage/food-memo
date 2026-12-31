@@ -197,8 +197,7 @@ export const els = {
   analysisEmptyState: $('analysis-empty-state'),
   analysisContent: $('analysis-content'),
   healthScoreNum: $('health-score-num'),
-  healthScoreUnit: $('health-score-unit'),
-  btnAiAdvice: $('btn-ai-advice'),
+  adviceStatusNote: $('advice-status-note'),
   advisorHeadline: $('advisor-headline'),
   adviceGoodText: $('advice-good-text'),
   adviceImproveText: $('advice-improve-text'),
@@ -212,6 +211,7 @@ export const els = {
   kpiFatSub: $('kpi-fat-sub'),
   kpiCarbs: $('kpi-carbs'),
   kpiCarbsSub: $('kpi-carbs-sub'),
+  nutrientSectionTitle: $('nutrient-section-title'),
   nutrientRows: $('nutrient-rows'),
 
   goalModal: $('goal-modal'),

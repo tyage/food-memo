@@ -1,13 +1,17 @@
 import { auth } from './firebase.js';
 import { fetchMealAdviceApi } from './api.js';
-import { showToast } from './dom.js';
 import { state, getTodayKey } from './state.js';
 
-const STORAGE_KEY = 'spoon_ai_advice_v3';
+const STORAGE_KEY = 'spoon_ai_advice_v4';
 const MAX_CACHE_ENTRIES = 25;
+const DEBOUNCE_MS = 1200;
+const FAILED_COOLDOWN_MS = 30000;
 
 const cache = new Map();
 const inflightSigs = new Set();
+const failedUntilBySig = new Map();
+let debounceTimer = null;
+let pendingSignature = null;
 
 function loadSessionCache() {
   try {
@@ -67,37 +71,61 @@ export function buildAdviceContext(targetDishes, loggedMealIds) {
 export function getAdviceState(signature) {
   return {
     advice: cache.get(signature) || null,
-    loading: inflightSigs.has(signature)
+    loading: inflightSigs.has(signature) || pendingSignature === signature
   };
 }
 
-export async function requestAiAdvice(ctx, { onUpdate } = {}) {
-  if (!auth.currentUser || state.authPhase !== 'approved') return;
-  if (!navigator.onLine) {
-    showToast('オフラインのためAIアドバイスを取得できません');
+export function cancelPendingAiAdvice() {
+  if (debounceTimer) {
+    clearTimeout(debounceTimer);
+    debounceTimer = null;
+  }
+  pendingSignature = null;
+}
+
+export function scheduleAiAdvice(ctx, { onUpdate } = {}) {
+  if (!auth.currentUser || state.authPhase !== 'approved' || !navigator.onLine) {
+    cancelPendingAiAdvice();
+    return;
+  }
+  if (cache.has(ctx.signature)) {
+    if (pendingSignature !== ctx.signature) cancelPendingAiAdvice();
     return;
   }
   if (inflightSigs.has(ctx.signature)) return;
+  const failedUntil = failedUntilBySig.get(ctx.signature) || 0;
+  if (Date.now() < failedUntil) return;
+  if (pendingSignature === ctx.signature && debounceTimer) return;
 
-  inflightSigs.add(ctx.signature);
-  onUpdate?.();
+  cancelPendingAiAdvice();
+  pendingSignature = ctx.signature;
+  debounceTimer = setTimeout(async () => {
+    debounceTimer = null;
+    if (pendingSignature !== ctx.signature) return;
+    pendingSignature = null;
+    if (cache.has(ctx.signature) || inflightSigs.has(ctx.signature)) return;
 
-  try {
-    const res = await fetchMealAdviceApi(ctx.payload);
-    if (!res.ok || !res.data?.advice) {
-      showToast(res.data?.error || 'AIアドバイスの取得に失敗しました');
-      return;
-    }
-    cache.delete(ctx.signature);
-    cache.set(ctx.signature, res.data.advice);
-    while (cache.size > MAX_CACHE_ENTRIES) {
-      cache.delete(cache.keys().next().value);
-    }
-    persistSessionCache();
-  } catch {
-    showToast('AIアドバイスの取得に失敗しました');
-  } finally {
-    inflightSigs.delete(ctx.signature);
+    inflightSigs.add(ctx.signature);
     onUpdate?.();
-  }
+
+    try {
+      const res = await fetchMealAdviceApi(ctx.payload);
+      if (!res.ok || !res.data?.advice) {
+        failedUntilBySig.set(ctx.signature, Date.now() + FAILED_COOLDOWN_MS);
+        return;
+      }
+      failedUntilBySig.delete(ctx.signature);
+      cache.delete(ctx.signature);
+      cache.set(ctx.signature, res.data.advice);
+      while (cache.size > MAX_CACHE_ENTRIES) {
+        cache.delete(cache.keys().next().value);
+      }
+      persistSessionCache();
+    } catch {
+      failedUntilBySig.set(ctx.signature, Date.now() + FAILED_COOLDOWN_MS);
+    } finally {
+      inflightSigs.delete(ctx.signature);
+      onUpdate?.();
+    }
+  }, DEBOUNCE_MS);
 }

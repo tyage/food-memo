@@ -23,14 +23,11 @@ import {
 } from './storage.js';
 import {
   setNavigationHandlers,
-  getDailyAnalysisSnapshot,
   renderViewShell,
   renderDateNav,
   renderSaveFooter,
-  renderAnalysisAndCharts,
   renderAll
 } from './render.js';
-import { buildAdviceContext, requestAiAdvice } from './advice.js';
 import {
   initAuthSync,
   updateStandaloneBrowserLink,
@@ -200,12 +197,6 @@ function bindEvents() {
   });
 
   els.dishInputForm.addEventListener('submit', handleFreeDishSubmit);
-
-  els.btnAiAdvice.addEventListener('click', () => {
-    const { dishes, loggedMealIds } = getDailyAnalysisSnapshot();
-    if (dishes.length === 0) return;
-    requestAiAdvice(buildAdviceContext(dishes, loggedMealIds), { onUpdate: renderAnalysisAndCharts });
-  });
 
   els.btnPrevDay.addEventListener('click', () => shiftViewDate(-1));
   els.btnNextDay.addEventListener('click', () => shiftViewDate(1));

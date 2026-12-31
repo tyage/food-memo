@@ -1,7 +1,7 @@
 import {
   NUTRIENT_DEFS,
   MEAL_SLOTS,
-  isDailyEvaluationFinal,
+  computeEvaluationContext,
   computeTargets,
   sumNutrients,
   evaluateNutrition
@@ -19,7 +19,12 @@ import {
   sanitizeNutrientMap
 } from './state.js';
 import { scheduleAutoSave, cancelPendingAutoSave } from './storage.js';
-import { buildAdviceContext, getAdviceState } from './advice.js';
+import {
+  buildAdviceContext,
+  getAdviceState,
+  scheduleAiAdvice,
+  cancelPendingAiAdvice
+} from './advice.js';
 
 let onSelectMealSlot = () => {};
 let onChangeViewDate = () => {};
@@ -514,49 +519,38 @@ export function renderAnalysisAndCharts() {
 
   els.analysisEmptyState.hidden = hasData;
   els.analysisContent.hidden = !hasData;
-  if (!hasData) return;
+  if (!hasData) {
+    cancelPendingAiAdvice();
+    return;
+  }
 
   const ctx = buildAdviceContext(targetDishes, loggedMealIds);
+  scheduleAiAdvice(ctx, { onUpdate: renderAnalysisAndCharts });
   const adviceState = getAdviceState(ctx.signature);
 
-  const totals = sumNutrients(targetDishes);
-  const targets = computeTargets(state.profile);
   const isPastDate = state.todayKey < getTodayKey();
-  const isFinal = isDailyEvaluationFinal({
-    isPastDate,
-    loggedMealIds,
-    calories: totals.calories,
-    targetCalories: targets.calories.target
-  });
+  const evalCtx = computeEvaluationContext({ isPastDate, loggedMealIds });
+  const totals = sumNutrients(targetDishes);
+  const targets = computeTargets(state.profile, evalCtx.ratio);
   const evaluation = evaluateNutrition(totals, targets, {
-    isFinal,
+    scopeLabel: evalCtx.scopeLabel,
     customAiAdvice: adviceState.advice
   });
 
-  if (isFinal) {
-    els.healthScoreNum.textContent = evaluation.score;
-    els.healthScoreNum.classList.remove('is-pending');
-    els.healthScoreUnit.hidden = false;
-  } else {
-    els.healthScoreNum.textContent = '記録中';
-    els.healthScoreNum.classList.add('is-pending');
-    els.healthScoreUnit.hidden = true;
-  }
-
-  els.btnAiAdvice.hidden = Boolean(adviceState.advice);
-  els.btnAiAdvice.disabled = adviceState.loading;
-  els.btnAiAdvice.textContent = adviceState.loading ? '考え中…' : 'みのりに詳しく聞く';
+  els.healthScoreNum.textContent = evaluation.score;
+  els.adviceStatusNote.hidden = !adviceState.loading;
+  els.nutrientSectionTitle.textContent = evalCtx.nutrientTitle;
 
   els.advisorHeadline.textContent = evaluation.advice.headline;
   els.adviceGoodText.textContent = evaluation.advice.goodPoint;
   els.adviceImproveText.textContent = evaluation.advice.improvePoint;
 
   els.kpiProtein.textContent = `${totals.protein.toFixed(1)} g`;
-  els.kpiProteinSub.textContent = `目標 ${Math.round(targets.protein.target)} g`;
+  els.kpiProteinSub.textContent = `目安 ${Math.round(targets.protein.target)} g`;
   els.kpiFat.textContent = `${totals.fat.toFixed(1)} g`;
-  els.kpiFatSub.textContent = `目標 ${Math.round(targets.fat.target)} g`;
+  els.kpiFatSub.textContent = `目安 ${Math.round(targets.fat.target)} g`;
   els.kpiCarbs.textContent = `${totals.carbs.toFixed(1)} g`;
-  els.kpiCarbsSub.textContent = `目標 ${Math.round(targets.carbs.target)} g`;
+  els.kpiCarbsSub.textContent = `目安 ${Math.round(targets.carbs.target)} g`;
 
   const pfc = evaluation.pfcPercent || { p: 0, f: 0, c: 0 };
   els.pfcRatioReadout.textContent = `P ${pfc.p}%  F ${pfc.f}%  C ${pfc.c}%`;
@@ -572,27 +566,10 @@ export function renderAnalysisAndCharts() {
         band: targets[def.key]
       };
       const geom = computeZoneGeometry(def, st.value, st.band);
-
-      let barClass = '';
-      let statusClass = '';
-      let statusText = '';
-      if (isFinal) {
-        barClass = st.status === 'low' ? 'is-low' : st.status === 'excess' ? 'is-excess' : '';
-        statusClass = barClass;
-        statusText = st.status === 'low' ? '不足' : st.status === 'excess' ? '過剰' : '適正';
-      } else if (st.status === 'excess') {
-        barClass = 'is-excess';
-        statusClass = 'is-excess';
-        statusText = '過剰';
-      } else if (st.status === 'optimal' && def.kind !== 'max') {
-        barClass = '';
-        statusClass = '';
-        statusText = '適正';
-      } else {
-        barClass = 'is-progress';
-        statusClass = '';
-        statusText = '';
-      }
+      const statusClass =
+        st.status === 'low' ? 'is-low' : st.status === 'excess' ? 'is-excess' : '';
+      const statusText =
+        st.status === 'low' ? '不足' : st.status === 'excess' ? '過剰' : '適正';
 
       return el(
         'div',
@@ -611,7 +588,7 @@ export function renderAnalysisAndCharts() {
             style: { left: `${geom.optLeft}%`, width: `${geom.optWidth}%` }
           }),
           el('div', {
-            className: barClass ? `nutrient-bar-fill ${barClass}` : 'nutrient-bar-fill',
+            className: statusClass ? `nutrient-bar-fill ${statusClass}` : 'nutrient-bar-fill',
             style: { width: `${geom.fillPct}%` }
           })
         ),

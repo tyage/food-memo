@@ -105,7 +105,7 @@ describe('server/gemini AI helpers', () => {
     );
 
     assert.match(capturedPrompt, /食パン/);
-    assert.match(capturedPrompt, /途中経過/);
+    assert.match(capturedPrompt, /25%/);
     assert.match(capturedPrompt, /昼食・夕食/);
     assert.ok(res.advice.goodPoint.includes('食パン'));
     assert.ok(res.advice.improvePoint.includes('昼食や夕食'));

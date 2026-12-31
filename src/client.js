@@ -16,6 +16,7 @@ import {
 } from './state.js';
 import {
   setSaveStateListener,
+  setAfterDataWriteListener,
   scheduleAutoSave,
   flushPendingAutoSave,
   deleteCurrentMeal,
@@ -26,8 +27,10 @@ import {
   renderViewShell,
   renderDateNav,
   renderSaveFooter,
+  renderAnalysisAndCharts,
   renderAll
 } from './render.js';
+import { handleDataWriteForDate } from './advice.js';
 import {
   initAuthSync,
   updateStandaloneBrowserLink,
@@ -260,6 +263,9 @@ function bindEvents() {
 
 async function initApp() {
   setSaveStateListener(renderSaveFooter);
+  setAfterDataWriteListener((dateKey) =>
+    handleDataWriteForDate(dateKey, { onUpdate: renderAnalysisAndCharts })
+  );
   setNavigationHandlers({ selectMealSlot, changeViewDate });
   bindEvents();
   initAdminUI();

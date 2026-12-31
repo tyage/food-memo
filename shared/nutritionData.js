@@ -312,3 +312,36 @@ export function evaluateNutrition(totals, targets, options = {}) {
     advice: { headline, goodPoint, improvePoint }
   };
 }
+
+function fnv1a32(str, seed) {
+  let h = seed >>> 0;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0');
+}
+
+export function computeAdviceSignature({ ratio = 1.0, loggedMealIds = [], dishes = [], profile = {} } = {}) {
+  const sortedMeals = [...new Set(Array.isArray(loggedMealIds) ? loggedMealIds : [])].sort();
+  const compactDishes = (Array.isArray(dishes) ? dishes : [])
+    .filter((d) => d && d.name)
+    .map((d) => {
+      const b = d.baseNutrients || d.nutrients || {};
+      return [
+        String(d.name).trim(),
+        Number((Number(d.ratio) || 1).toFixed(2)),
+        Math.round(Number(b.calories) || 0),
+        Math.round((Number(b.protein) || 0) * 10),
+        Math.round((Number(b.fat) || 0) * 10),
+        Math.round((Number(b.carbs) || 0) * 10)
+      ];
+    });
+  const canonical = JSON.stringify({
+    r: Number((Number(ratio) || 1).toFixed(2)),
+    m: sortedMeals,
+    p: [profile.goal || 'lose', profile.gender || 'female', Number(profile.targetCalories) || 0],
+    d: compactDishes
+  });
+  return `v1_${fnv1a32(canonical, 0x811c9dc5)}${fnv1a32(canonical, 0x9e3779b1)}`;
+}

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   NUTRIENT_DEFS,
   computeEvaluationContext,
+  computeAdviceSignature,
   computeTargets,
   sumNutrients,
   evaluateNutrition
@@ -58,6 +59,19 @@ describe('nutritionData calculations (2025 DRI per-meal cumulative targets)', ()
     const snackOnly = computeEvaluationContext({ isPastDate: false, loggedMealIds: ['snack'] });
     assert.equal(snackOnly.ratio, 0.15);
     assert.equal(snackOnly.nutrientTitle, '間食の栄養素');
+  });
+
+  it('produces deterministic Firestore-safe signatures that react to meal, ratio, and profile changes', () => {
+    const profile = { goal: 'lose', gender: 'female', targetCalories: 1650 };
+    const sig1 = computeAdviceSignature({ ratio: 0.65, loggedMealIds: ['lunch', 'breakfast'], dishes: [RICE, CHICKEN], profile });
+    const sig2 = computeAdviceSignature({ ratio: 0.65, loggedMealIds: ['breakfast', 'lunch'], dishes: [RICE, CHICKEN], profile });
+    const sigDiffRatio = computeAdviceSignature({ ratio: 1.0, loggedMealIds: ['breakfast', 'lunch'], dishes: [RICE, CHICKEN], profile });
+    const sigDiffDish = computeAdviceSignature({ ratio: 0.65, loggedMealIds: ['breakfast', 'lunch'], dishes: [RICE, SPINACH], profile });
+
+    assert.match(sig1, /^v1_[0-9a-f]{16}$/);
+    assert.equal(sig1, sig2);
+    assert.notEqual(sig1, sigDiffRatio);
+    assert.notEqual(sig1, sigDiffDish);
   });
 
   it('computes all 14 nutrient target bands aligned with 2025 Japanese DRI', () => {

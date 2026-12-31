@@ -13,9 +13,11 @@ import {
   state,
   els,
   knownSavedDocIds,
-  knownBarcodeDocIds
+  knownBarcodeDocIds,
+  knownAdviceDocIds
 } from './state.js';
-import { renderHeaderControls, renderViewShell, renderAll } from './render.js';
+import { renderHeaderControls, renderViewShell, renderAnalysisAndCharts, renderAll } from './render.js';
+import { resetAdviceTasks } from './advice.js';
 import { renderMembersModal } from './admin.js';
 import { renderSavedBarcodesList } from './barcode.js';
 
@@ -176,6 +178,31 @@ function startApprovedUserListeners(user) {
 
   dataUnsubs.push(
     onSnapshot(
+      query(collection(db, 'dailyAdvice'), where('ownerId', '==', user.uid)),
+      (snapshot) => {
+        const nextAdvice = {};
+        knownAdviceDocIds.clear();
+        snapshot.forEach((docSnap) => {
+          knownAdviceDocIds.add(docSnap.id);
+          const data = docSnap.data();
+          if (!data.dateKey || !data.signature) return;
+          nextAdvice[data.dateKey] = {
+            docId: docSnap.id,
+            signature: data.signature,
+            headline: data.headline || '',
+            goodPoint: data.goodPoint || '',
+            improvePoint: data.improvePoint || ''
+          };
+        });
+        state.adviceByDate = nextAdvice;
+        renderAnalysisAndCharts();
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'dailyAdvice')
+    )
+  );
+
+  dataUnsubs.push(
+    onSnapshot(
       query(collection(db, 'userBarcodes'), where('ownerId', '==', user.uid)),
       (snapshot) => {
         const map = {};
@@ -267,11 +294,14 @@ export function initAuthSync() {
     clearUnsubs(authUnsubs);
     clearUnsubs(dataUnsubs);
     clearUnsubs(adminUnsubs);
+    resetAdviceTasks();
     knownSavedDocIds.clear();
     knownBarcodeDocIds.clear();
+    knownAdviceDocIds.clear();
 
     state.currentUser = user;
     state.logsByDate = {};
+    state.adviceByDate = {};
     state.userBarcodesByCode = {};
     state.userBarcodesList = [];
     state.adminRequests = [];

@@ -39,7 +39,7 @@
 1. **サーバー API（`/api/analyze`, `/api/parse-meal`, `/api/advice`, `/api/barcode`）**
    - `Authorization: Bearer <ID_TOKEN>` を Google 公開証明書で RS256 署名検証し、メール確認済みかつ `admins/{email}` または `allowedUsers/{email}`（`status == "approved"`）に存在するユーザーのみ許可します。
 2. **Firestore セキュリティルール（[`firestore.rules`](../firestore.rules)）**
-   - 全コレクションで未承認ユーザーを拒否し、`userProfiles`・`mealLogs`・`userBarcodes` は `ownerId == request.auth.uid` の本人のみ読み書き可能です。
+   - 全コレクションで未承認ユーザーを拒否し、`userProfiles`・`mealLogs`・`userBarcodes`・`dailyAdvice` は `ownerId == request.auth.uid` の本人のみ読み書き可能です。
    - 書き込み時はフィールド一覧・文字列長・数値の上下限（14 栄養素すべて）をルール側で検証します。
 
 ## Firestore コレクション
@@ -51,13 +51,14 @@
 | `accessRequests` | `{uid}` | 未承認ユーザーからの利用申請 |
 | `userProfiles` | `{uid}` | 目的コース（減量・維持・増量）、性別基準、目標カロリー |
 | `mealLogs` | `{uid}_{YYYY-MM-DD}_{mealType}` | 日付・食事区分ごとの記録（サムネイル・料理一覧・栄養集計） |
+| `dailyAdvice` | `{uid}_{YYYY-MM-DD}` | 日付ごとのみのりの AI アドバイス（内容ハッシュ付き） |
 | `userBarcodes` | `{uid}_{barcode}` | 成分表示ラベルから記憶したユーザー別バーコード栄養キャッシュ |
 
 ## 記録と栄養評価
 
 - **栄養基準**: 厚生労働省「日本人の食事摂取基準（2025年版）」をベースに、当日の夕食記録前までは記録済みの食事区分に応じた配分（朝 25%・昼 40%・夕 35%）で毎食ごとに点数と過不足を評価し、夕食記録後または過去日は 1 日分（100%）で評価します。
 - **入力の省力化**: 写真解析・自由入力（`POST /api/parse-meal`）・バーコード連続スキャンに加え、過去の記録（`mealLogs`）からよく食べるメニューをワンタップで再追加できます。
-- **自動 AI アドバイス（`POST /api/advice`）**: 画面上はローカル計算の過不足を即座に表示しつつ、記録内容が確定すると自動で管理栄養士みのりのアドバイスを取得して `sessionStorage` にキャッシュします。
+- **書き込み時のみ生成する AI アドバイス（`POST /api/advice`）**: 食事の保存・削除・目標変更のタイミングだけ AI アドバイスを生成して `dailyAdvice` に永続化します。画面表示・アプリ再起動・過去日の閲覧・別端末同期時は AI を呼ばず保存済みデータをそのまま表示します。
 
 ## バーコード検索と品質チェック
 

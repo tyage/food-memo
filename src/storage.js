@@ -1,5 +1,11 @@
 import { doc, setDoc, updateDoc, deleteDoc, serverTimestamp } from 'firebase/firestore';
-import { MEAL_SLOTS, computeTargets, sumNutrients, evaluateNutrition } from '../shared/nutritionData.js';
+import {
+  MEAL_SLOTS,
+  SNACK_ONLY_RATIO,
+  computeTargets,
+  sumNutrients,
+  evaluateNutrition
+} from '../shared/nutritionData.js';
 import { auth, db, OperationType, handleFirestoreError } from './firebase.js';
 import {
   PHOTO_PLACEHOLDER,
@@ -9,13 +15,19 @@ import {
   createEmptySession,
   state,
   knownSavedDocIds,
-  knownBarcodeDocIds
+  knownBarcodeDocIds,
+  knownAdviceDocIds
 } from './state.js';
 import { showToast } from './dom.js';
 
 let onSaveStateChange = () => {};
 export function setSaveStateListener(fn) {
   onSaveStateChange = typeof fn === 'function' ? fn : () => {};
+}
+
+let onAfterDataWrite = () => {};
+export function setAfterDataWriteListener(fn) {
+  onAfterDataWrite = typeof fn === 'function' ? fn : () => {};
 }
 
 // Shared Firestore write helper: avoids awaiting while offline (persistentLocalCache)
@@ -166,8 +178,9 @@ export async function saveMealContext(ctx) {
     Boolean(state.logsByDate[ctx.dateKey]?.[ctx.mealType]) || knownSavedDocIds.has(docId);
 
   const totals = sumNutrients(ctx.session.dishes);
-  const mealTargets = computeTargets(ctx.profile, 'meal', ctx.mealType);
-  const mealEval = evaluateNutrition(totals, mealTargets, { scope: 'meal', goal: ctx.profile.goal });
+  const mealRatio = slotObj.ratio > 0 ? slotObj.ratio : SNACK_ONLY_RATIO;
+  const mealTargets = computeTargets(ctx.profile, mealRatio);
+  const mealEval = evaluateNutrition(totals, mealTargets, { scopeLabel: slotObj.label });
 
   const thumbUrls = [];
   let thumbBytes = 2;
@@ -216,6 +229,20 @@ export async function saveMealContext(ctx) {
       path: `mealLogs/${docId}`
     });
 
+    if (ok) {
+      if (!state.logsByDate[ctx.dateKey]) {
+        state.logsByDate[ctx.dateKey] = { breakfast: null, lunch: null, dinner: null, snack: null };
+      }
+      state.logsByDate[ctx.dateKey][ctx.mealType] = {
+        docId,
+        mealTitle: updatePayload.mealTitle,
+        imageUrl: updatePayload.imageUrl,
+        photos: thumbUrls,
+        dishes: structuredClone(ctx.session.dishes),
+        createdAt: state.logsByDate[ctx.dateKey][ctx.mealType]?.createdAt || null
+      };
+    }
+
     if (isActiveSlot()) {
       if (ok) {
         state.currentSession.isSaved = true;
@@ -225,7 +252,11 @@ export async function saveMealContext(ctx) {
       }
       onSaveStateChange();
     }
-    if (!ok) showToast('自動保存に失敗しました。「再試行」を押してください');
+    if (ok) {
+      onAfterDataWrite(ctx.dateKey);
+    } else {
+      showToast('自動保存に失敗しました。「再試行」を押してください');
+    }
   } finally {
     isSavingMeal = false;
     if (queuedSaveContext) {
@@ -240,8 +271,10 @@ export async function deleteCurrentMeal(onAfterDelete) {
   const user = auth.currentUser;
   if (!user || state.authPhase !== 'approved') return;
   cancelPendingAutoSave();
-  const slotObj = MEAL_SLOTS.find((s) => s.id === state.activeMealType) || MEAL_SLOTS[1];
-  const docId = `${user.uid}_${state.todayKey}_${state.activeMealType}`;
+  const deletedDateKey = state.todayKey;
+  const deletedMealType = state.activeMealType;
+  const slotObj = MEAL_SLOTS.find((s) => s.id === deletedMealType) || MEAL_SLOTS[1];
+  const docId = `${user.uid}_${deletedDateKey}_${deletedMealType}`;
   const res = await deleteDocOfflineSafe({
     ref: doc(db, 'mealLogs', docId),
     docId,
@@ -252,14 +285,80 @@ export async function deleteCurrentMeal(onAfterDelete) {
     showToast('削除に失敗しました');
     return;
   }
+  if (state.logsByDate[deletedDateKey]) {
+    state.logsByDate[deletedDateKey][deletedMealType] = null;
+  }
   state.currentSession = createEmptySession();
   state.saveState = 'idle';
   onAfterDelete();
+  onAfterDataWrite(deletedDateKey);
   showToast(
     res.offline
       ? `${slotObj.label}の記録を削除しました（接続時に同期）`
       : `${slotObj.label}の記録を削除しました`
   );
+}
+
+export async function saveDailyAdvice(dateKey, signature, advice) {
+  const user = auth.currentUser;
+  if (!user || state.authPhase !== 'approved') return false;
+  if (!/^(19|20)\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(String(dateKey || ''))) {
+    return false;
+  }
+  const cleanSig = String(signature || '').trim();
+  const headline = String(advice?.headline || '').trim().slice(0, 120);
+  const goodPoint = String(advice?.goodPoint || '').trim().slice(0, 300);
+  const improvePoint = String(advice?.improvePoint || '').trim().slice(0, 350);
+  if (!/^[a-z0-9_]{1,64}$/.test(cleanSig) || !headline || !goodPoint || !improvePoint) {
+    return false;
+  }
+
+  const docId = `${user.uid}_${dateKey}`;
+  const alreadyExists = Boolean(state.adviceByDate[dateKey]) || knownAdviceDocIds.has(docId);
+  const updatePayload = {
+    signature: cleanSig,
+    headline,
+    goodPoint,
+    improvePoint,
+    updatedAt: serverTimestamp()
+  };
+
+  state.adviceByDate[dateKey] = {
+    docId,
+    signature: cleanSig,
+    headline,
+    goodPoint,
+    improvePoint
+  };
+
+  return upsertOwnerDoc({
+    ref: doc(db, 'dailyAdvice', docId),
+    docId,
+    knownSet: knownAdviceDocIds,
+    alreadyExists,
+    updatePayload,
+    createPayload: {
+      ownerId: user.uid,
+      dateKey,
+      ...updatePayload,
+      createdAt: serverTimestamp()
+    },
+    path: `dailyAdvice/${docId}`
+  });
+}
+
+export async function deleteDailyAdvice(dateKey) {
+  const user = auth.currentUser;
+  if (!user || state.authPhase !== 'approved' || !dateKey) return;
+  const docId = `${user.uid}_${dateKey}`;
+  if (!state.adviceByDate[dateKey] && !knownAdviceDocIds.has(docId)) return;
+  delete state.adviceByDate[dateKey];
+  await deleteDocOfflineSafe({
+    ref: doc(db, 'dailyAdvice', docId),
+    docId,
+    knownSet: knownAdviceDocIds,
+    path: `dailyAdvice/${docId}`
+  });
 }
 
 export async function saveUserGoalProfile({ goal, gender, targetCalories }) {
@@ -282,6 +381,7 @@ export async function saveUserGoalProfile({ goal, gender, targetCalories }) {
   }
   try {
     await profilePromise;
+    onAfterDataWrite(state.todayKey);
     showToast('目標設定を保存しました');
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `userProfiles/${user.uid}`);

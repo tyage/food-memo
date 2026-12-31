@@ -1,60 +1,50 @@
+import {
+  MEAL_SLOTS,
+  computeEvaluationContext,
+  computeAdviceSignature
+} from '../shared/nutritionData.js';
 import { auth } from './firebase.js';
 import { fetchMealAdviceApi } from './api.js';
 import { state, getTodayKey } from './state.js';
+import { saveDailyAdvice, deleteDailyAdvice } from './storage.js';
 
-const STORAGE_KEY = 'spoon_ai_advice_v4';
-const MAX_CACHE_ENTRIES = 25;
-const DEBOUNCE_MS = 1200;
-const FAILED_COOLDOWN_MS = 30000;
+const WRITE_DEBOUNCE_MS = 2000;
 
-const cache = new Map();
-const inflightSigs = new Set();
-const failedUntilBySig = new Map();
-let debounceTimer = null;
-let pendingSignature = null;
+const timersByDate = new Map();
+const inflightDates = new Set();
 
-function loadSessionCache() {
-  try {
-    const raw = sessionStorage.getItem(STORAGE_KEY);
-    if (!raw) return;
-    const entries = JSON.parse(raw);
-    if (!Array.isArray(entries)) return;
-    for (const [k, v] of entries.slice(-MAX_CACHE_ENTRIES)) {
-      if (typeof k === 'string' && v && typeof v === 'object') {
-        cache.set(k, v);
-      }
+function getSavedDaySnapshot(dateKey) {
+  const dayLog = state.logsByDate[dateKey] || {};
+  const dishes = [];
+  const loggedMealIds = [];
+  for (const slot of MEAL_SLOTS) {
+    const entry = dayLog[slot.id];
+    if (entry?.dishes?.length > 0) {
+      dishes.push(...entry.dishes);
+      loggedMealIds.push(slot.id);
     }
-  } catch {
-    /* ignore storage errors */
   }
+  return { dishes, loggedMealIds };
 }
 
-function persistSessionCache() {
-  try {
-    const entries = [...cache.entries()].slice(-MAX_CACHE_ENTRIES);
-    sessionStorage.setItem(STORAGE_KEY, JSON.stringify(entries));
-  } catch {
-    /* ignore quota errors */
-  }
-}
+function buildWriteAdviceRequest(dateKey) {
+  const { dishes, loggedMealIds } = getSavedDaySnapshot(dateKey);
+  if (dishes.length === 0) return null;
 
-loadSessionCache();
-
-export function buildAdviceContext(targetDishes, loggedMealIds) {
-  const isPastDate = state.todayKey < getTodayKey();
-  const compactDishes = targetDishes.map((d) => ({
+  const isPastDate = dateKey < getTodayKey();
+  const evalCtx = computeEvaluationContext({ isPastDate, loggedMealIds });
+  const compactDishes = dishes.map((d) => ({
     name: d.name,
     unitLabel: d.unitLabel || '',
     ratio: Number(d.ratio) || 1,
     baseNutrients: d.baseNutrients || {}
   }));
   const sortedMealIds = [...new Set(loggedMealIds)].sort();
-
-  const signature = JSON.stringify({
-    isPastDate,
+  const signature = computeAdviceSignature({
+    ratio: evalCtx.ratio,
     loggedMealIds: sortedMealIds,
-    profile: state.profile,
-    dishes: compactDishes.map((d) => [d.name, d.ratio, Math.round(d.baseNutrients.calories || 0)])
+    dishes: compactDishes,
+    profile: state.profile
   });
 
   return {
@@ -68,64 +58,71 @@ export function buildAdviceContext(targetDishes, loggedMealIds) {
   };
 }
 
-export function getAdviceState(signature) {
+export function getPersistedAdvice(dateKey, signature) {
+  const saved = state.adviceByDate[dateKey];
+  if (!saved || saved.signature !== signature) return null;
   return {
-    advice: cache.get(signature) || null,
-    loading: inflightSigs.has(signature) || pendingSignature === signature
+    headline: saved.headline,
+    goodPoint: saved.goodPoint,
+    improvePoint: saved.improvePoint
   };
 }
 
-export function cancelPendingAiAdvice() {
-  if (debounceTimer) {
-    clearTimeout(debounceTimer);
-    debounceTimer = null;
-  }
-  pendingSignature = null;
+export function isAdviceUpdating(dateKey) {
+  return inflightDates.has(dateKey);
 }
 
-export function scheduleAiAdvice(ctx, { onUpdate } = {}) {
-  if (!auth.currentUser || state.authPhase !== 'approved' || !navigator.onLine) {
-    cancelPendingAiAdvice();
-    return;
+export function resetAdviceTasks() {
+  for (const timer of timersByDate.values()) {
+    clearTimeout(timer);
   }
-  if (cache.has(ctx.signature)) {
-    if (pendingSignature !== ctx.signature) cancelPendingAiAdvice();
-    return;
+  timersByDate.clear();
+  inflightDates.clear();
+}
+
+export function handleDataWriteForDate(dateKey, { onUpdate } = {}) {
+  if (!dateKey || !auth.currentUser || state.authPhase !== 'approved') return;
+
+  const existingTimer = timersByDate.get(dateKey);
+  if (existingTimer) {
+    clearTimeout(existingTimer);
+    timersByDate.delete(dateKey);
   }
-  if (inflightSigs.has(ctx.signature)) return;
-  const failedUntil = failedUntilBySig.get(ctx.signature) || 0;
-  if (Date.now() < failedUntil) return;
-  if (pendingSignature === ctx.signature && debounceTimer) return;
 
-  cancelPendingAiAdvice();
-  pendingSignature = ctx.signature;
-  debounceTimer = setTimeout(async () => {
-    debounceTimer = null;
-    if (pendingSignature !== ctx.signature) return;
-    pendingSignature = null;
-    if (cache.has(ctx.signature) || inflightSigs.has(ctx.signature)) return;
+  const timer = setTimeout(async () => {
+    timersByDate.delete(dateKey);
+    if (!auth.currentUser || state.authPhase !== 'approved') return;
 
-    inflightSigs.add(ctx.signature);
+    const req = buildWriteAdviceRequest(dateKey);
+    if (!req) {
+      await deleteDailyAdvice(dateKey);
+      onUpdate?.();
+      return;
+    }
+
+    // Already up-to-date in Firestore for this exact meal/profile state.
+    if (state.adviceByDate[dateKey]?.signature === req.signature) return;
+    if (!navigator.onLine || inflightDates.has(dateKey)) return;
+
+    inflightDates.add(dateKey);
     onUpdate?.();
 
     try {
-      const res = await fetchMealAdviceApi(ctx.payload);
-      if (!res.ok || !res.data?.advice) {
-        failedUntilBySig.set(ctx.signature, Date.now() + FAILED_COOLDOWN_MS);
-        return;
-      }
-      failedUntilBySig.delete(ctx.signature);
-      cache.delete(ctx.signature);
-      cache.set(ctx.signature, res.data.advice);
-      while (cache.size > MAX_CACHE_ENTRIES) {
-        cache.delete(cache.keys().next().value);
-      }
-      persistSessionCache();
+      const res = await fetchMealAdviceApi(req.payload);
+      if (!res.ok || !res.data?.advice) return;
+
+      // Ignore stale response if the user edited the day's meals while Gemini was responding.
+      const latest = buildWriteAdviceRequest(dateKey);
+      if (!latest || latest.signature !== req.signature) return;
+
+      await saveDailyAdvice(dateKey, req.signature, res.data.advice);
     } catch {
-      failedUntilBySig.set(ctx.signature, Date.now() + FAILED_COOLDOWN_MS);
+      /* keep local evaluation silently on transient errors */
     } finally {
-      inflightSigs.delete(ctx.signature);
+      inflightDates.delete(dateKey);
       onUpdate?.();
     }
-  }, DEBOUNCE_MS);
+  }, WRITE_DEBOUNCE_MS);
+
+  timersByDate.set(dateKey, timer);
 }

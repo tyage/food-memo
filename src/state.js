@@ -126,6 +126,7 @@ export const state = {
   todayKey: initialUrl.dateKey,
   profile: { goal: 'lose', gender: 'female', targetCalories: 1650 },
   logsByDate: {},
+  adviceByDate: {},
   userBarcodesByCode: {},
   userBarcodesList: [],
   activeMealType: initialUrl.activeMealType,
@@ -138,6 +139,7 @@ export const state = {
 
 export const knownSavedDocIds = new Set();
 export const knownBarcodeDocIds = new Set();
+export const knownAdviceDocIds = new Set();
 
 export const els = {
   offlineBadge: $('offline-badge'),

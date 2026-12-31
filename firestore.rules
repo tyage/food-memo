@@ -47,6 +47,15 @@ rules_version = '2';
 //   source: string (required, enum 'label_photo' | 'manual'),
 //   createdAt: timestamp (required, immutable, == request.time on create),
 //   updatedAt: timestamp (required, == request.time)
+// - Collection dailyAdvice (ID: {docId} formatted as {uid}_{dateKey}) -> fields:
+//   ownerId: string (required, immutable, == request.auth.uid, size 1..128),
+//   dateKey: string (required, immutable, YYYY-MM-DD, size == 10),
+//   signature: string (required, lowercase alphanumeric/underscore hash, size 1..64),
+//   headline: string (required, trimmed size 1..120),
+//   goodPoint: string (required, trimmed size 1..300),
+//   improvePoint: string (required, trimmed size 1..350),
+//   createdAt: timestamp (required, immutable, == request.time on create),
+//   updatedAt: timestamp (required, == request.time)
 
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -306,6 +315,36 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidDailyAdvice(data) {
+      let fields = [
+        'ownerId',
+        'dateKey',
+        'signature',
+        'headline',
+        'goodPoint',
+        'improvePoint',
+        'createdAt',
+        'updatedAt'
+      ];
+      return hasRequiredFields(data, fields)
+        && hasOnlyAllowedFields(data, fields)
+        && data.ownerId is string
+        && data.ownerId.size() >= 1
+        && data.ownerId.size() <= 128
+        && data.dateKey is string
+        && data.dateKey.size() == 10
+        && data.dateKey.matches('^(19|20)[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$')
+        && data.signature is string
+        && data.signature.size() >= 1
+        && data.signature.size() <= 64
+        && data.signature.matches('^[a-z0-9_]+$')
+        && isNonEmptyTrimmedString(data.headline, 120)
+        && isNonEmptyTrimmedString(data.goodPoint, 300)
+        && isNonEmptyTrimmedString(data.improvePoint, 350)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     match /admins/{emailKey} {
       allow get: if hasVerifiedEmail() && authEmail() == emailKey;
       allow list, create, update, delete: if false;
@@ -355,8 +394,33 @@ service cloud.firestore {
       allow delete: if isOwner(userId) && isApprovedUser();
     }
 
+    function isOwnMealLogId(logId) {
+      return logId.size() >= request.auth.uid.size() + 17
+        && logId.size() <= request.auth.uid.size() + 21
+        && logId[0 : request.auth.uid.size() + 1] == request.auth.uid + '_'
+        && logId[request.auth.uid.size() + 1 : logId.size()].matches('^(19|20)[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])_(breakfast|lunch|dinner|snack)$');
+    }
+
+    function isOwnUserBarcodeDocId(docId) {
+      return docId.size() >= request.auth.uid.size() + 9
+        && docId.size() <= request.auth.uid.size() + 15
+        && docId[0 : request.auth.uid.size() + 1] == request.auth.uid + '_'
+        && docId[request.auth.uid.size() + 1 : docId.size()].matches('^[0-9]{8,14}$');
+    }
+
+    function isOwnDailyAdviceDocId(docId) {
+      return docId.size() == request.auth.uid.size() + 11
+        && docId[0 : request.auth.uid.size() + 1] == request.auth.uid + '_'
+        && docId[request.auth.uid.size() + 1 : docId.size()].matches('^(19|20)[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$');
+    }
+
     match /mealLogs/{logId} {
-      allow get, list: if isApprovedUser()
+      allow get: if isApprovedUser()
+        && (
+          (resource != null && resource.data.ownerId == request.auth.uid)
+          || (resource == null && isOwnMealLogId(logId))
+        );
+      allow list: if isApprovedUser()
         && resource.data.ownerId == request.auth.uid;
       allow create: if isApprovedUser()
         && isValidMealLog(request.resource.data)
@@ -371,20 +435,17 @@ service cloud.firestore {
         && areImmutableFieldsUnchanged(['ownerId', 'dateKey', 'mealType', 'createdAt'])
         && request.resource.data.updatedAt == request.time;
       allow delete: if isApprovedUser()
-        && resource.data.ownerId == request.auth.uid;
+        && (
+          (resource != null && resource.data.ownerId == request.auth.uid)
+          || (resource == null && isOwnMealLogId(logId))
+        );
     }
 
     match /userBarcodes/{docId} {
       allow get: if isApprovedUser()
         && (
           (resource != null && resource.data.ownerId == request.auth.uid)
-          || (
-            resource == null
-            && docId.size() >= request.auth.uid.size() + 9
-            && docId.size() <= request.auth.uid.size() + 15
-            && docId[0 : request.auth.uid.size() + 1] == request.auth.uid + '_'
-            && docId[request.auth.uid.size() + 1 : docId.size()].matches('^[0-9]{8,14}$')
-          )
+          || (resource == null && isOwnUserBarcodeDocId(docId))
         );
       allow list: if isApprovedUser()
         && resource.data.ownerId == request.auth.uid;
@@ -401,7 +462,37 @@ service cloud.firestore {
         && areImmutableFieldsUnchanged(['ownerId', 'barcode', 'createdAt'])
         && request.resource.data.updatedAt == request.time;
       allow delete: if isApprovedUser()
+        && (
+          (resource != null && resource.data.ownerId == request.auth.uid)
+          || (resource == null && isOwnUserBarcodeDocId(docId))
+        );
+    }
+
+    match /dailyAdvice/{docId} {
+      allow get: if isApprovedUser()
+        && (
+          (resource != null && resource.data.ownerId == request.auth.uid)
+          || (resource == null && isOwnDailyAdviceDocId(docId))
+        );
+      allow list: if isApprovedUser()
         && resource.data.ownerId == request.auth.uid;
+      allow create: if isApprovedUser()
+        && isValidDailyAdvice(request.resource.data)
+        && request.resource.data.ownerId == request.auth.uid
+        && docId == request.auth.uid + '_' + request.resource.data.dateKey
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isApprovedUser()
+        && resource.data.ownerId == request.auth.uid
+        && docId == request.auth.uid + '_' + resource.data.dateKey
+        && isValidDailyAdvice(request.resource.data)
+        && areImmutableFieldsUnchanged(['ownerId', 'dateKey', 'createdAt'])
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if isApprovedUser()
+        && (
+          (resource != null && resource.data.ownerId == request.auth.uid)
+          || (resource == null && isOwnDailyAdviceDocId(docId))
+        );
     }
   }
 }

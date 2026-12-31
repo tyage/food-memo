@@ -2,6 +2,7 @@ import {
   NUTRIENT_DEFS,
   MEAL_SLOTS,
   computeEvaluationContext,
+  computeAdviceSignature,
   computeTargets,
   sumNutrients,
   evaluateNutrition
@@ -19,12 +20,7 @@ import {
   sanitizeNutrientMap
 } from './state.js';
 import { scheduleAutoSave, cancelPendingAutoSave } from './storage.js';
-import {
-  buildAdviceContext,
-  getAdviceState,
-  scheduleAiAdvice,
-  cancelPendingAiAdvice
-} from './advice.js';
+import { getPersistedAdvice, isAdviceUpdating } from './advice.js';
 
 let onSelectMealSlot = () => {};
 let onChangeViewDate = () => {};
@@ -519,26 +515,26 @@ export function renderAnalysisAndCharts() {
 
   els.analysisEmptyState.hidden = hasData;
   els.analysisContent.hidden = !hasData;
-  if (!hasData) {
-    cancelPendingAiAdvice();
-    return;
-  }
-
-  const ctx = buildAdviceContext(targetDishes, loggedMealIds);
-  scheduleAiAdvice(ctx, { onUpdate: renderAnalysisAndCharts });
-  const adviceState = getAdviceState(ctx.signature);
+  if (!hasData) return;
 
   const isPastDate = state.todayKey < getTodayKey();
   const evalCtx = computeEvaluationContext({ isPastDate, loggedMealIds });
   const totals = sumNutrients(targetDishes);
   const targets = computeTargets(state.profile, evalCtx.ratio);
+  const signature = computeAdviceSignature({
+    ratio: evalCtx.ratio,
+    loggedMealIds,
+    dishes: targetDishes,
+    profile: state.profile
+  });
+  const savedAdvice = getPersistedAdvice(state.todayKey, signature);
   const evaluation = evaluateNutrition(totals, targets, {
     scopeLabel: evalCtx.scopeLabel,
-    customAiAdvice: adviceState.advice
+    customAiAdvice: savedAdvice
   });
 
   els.healthScoreNum.textContent = evaluation.score;
-  els.adviceStatusNote.hidden = !adviceState.loading;
+  els.adviceStatusNote.hidden = !isAdviceUpdating(state.todayKey);
   els.nutrientSectionTitle.textContent = evalCtx.nutrientTitle;
 
   els.advisorHeadline.textContent = evaluation.advice.headline;
